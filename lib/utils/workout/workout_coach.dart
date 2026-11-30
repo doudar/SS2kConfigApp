@@ -4,6 +4,7 @@ import 'workout_parser.dart';
 import 'workout_coach_recovery.dart';
 import 'workout_training_load.dart';
 export 'workout_training_load.dart' show normalizedPower;
+part 'workout_coach_generator.dart';
 
 enum CoachGoal {
   consistent('Stay consistent'),
@@ -23,12 +24,16 @@ class CoachRide {
     required this.tss,
     this.estimated = false,
     this.remote = false,
+    this.hasQualityEfforts = false,
   });
   final String id;
   final DateTime start;
   final int seconds;
   final double? tss;
   final bool estimated, remote;
+
+  /// Recorded work near or above threshold, including low-average interval rides.
+  final bool hasQualityEfforts;
   Map<String, dynamic> toJson() => {
     'id': id,
     'start': start.toIso8601String(),
@@ -36,6 +41,7 @@ class CoachRide {
     'tss': tss,
     'estimated': estimated,
     'remote': remote,
+    if (hasQualityEfforts) 'hasQualityEfforts': true,
   };
   factory CoachRide.fromJson(Map<String, dynamic> value) => CoachRide(
     id: value['id'] as String,
@@ -44,6 +50,7 @@ class CoachRide {
     tss: (value['tss'] as num?)?.toDouble(),
     estimated: value['estimated'] == true,
     remote: value['remote'] == true,
+    hasQualityEfforts: value['hasQualityEfforts'] == true,
   );
 }
 
@@ -55,10 +62,70 @@ class CoachRange {
 }
 
 class CoachCandidate {
-  const CoachCandidate(this.choice, this.seconds, this.tss, this.intensity);
+  CoachCandidate(this.choice, this.seconds, this.tss, this.intensity);
   final WorkoutLobbyChoice choice;
   final int seconds;
   final double tss, intensity;
+  late final bool hasVariedMainSet = _hasVariedMainSet();
+
+  /// Look for a meaningful power change during the work itself. Cadence cues,
+  /// a single spike, and bookending a constant effort do not change its shape.
+  bool _hasVariedMainSet() {
+    final segments = choice.workout.segments.where(
+      (s) => s.type != SegmentType.warmup && s.type != SegmentType.cooldown,
+    );
+    final duration = segments.fold<int>(0, (total, s) => total + s.duration);
+    if (duration == 0) return false;
+    // A single plateau between easier bookends is still a flat main set,
+    // even when each part is encoded as several adjacent steady steps.
+    final plateaus = <double>[];
+    for (final segment in segments) {
+      if (segment.isRamp) break;
+      if (plateaus.isEmpty || (segment.powerLow - plateaus.last).abs() >= .02) {
+        plateaus.add(segment.powerLow);
+      }
+    }
+    if (plateaus.length == 3 &&
+        !segments.any((s) => s.isRamp) &&
+        plateaus[1] > plateaus.first &&
+        plateaus[1] > plateaus.last) {
+      return false;
+    }
+    // Some files encode warmup and cooldown as ordinary steady-state steps.
+    // Check the central 80% and weight each power level by time spent there.
+    final levels = <(double, double)>[];
+    var elapsed = 0;
+    for (final segment in segments) {
+      final start = math.max(0.0, duration * .1 - elapsed);
+      final end = math.min(
+        segment.duration.toDouble(),
+        duration * .9 - elapsed,
+      );
+      elapsed += segment.duration;
+      if (end <= start) continue;
+      // Midpoints approximate a linear ramp, while preserving the exact
+      // duration of short on/off repetitions that a fixed sample rate can miss.
+      final slices = segment.isRamp ? 10 : 1;
+      final slice = (end - start) / slices;
+      for (var i = 0; i < slices; i++) {
+        final time = (start + (i + .5) * slice).floor();
+        levels.add((segment.getPowerAtTime(time), slice));
+      }
+    }
+    levels.sort((a, b) => a.$1.compareTo(b.$1));
+    final middleSeconds = duration * .8;
+    double? low;
+    var secondsAtOrBelow = 0.0;
+    for (final (power, seconds) in levels) {
+      secondsAtOrBelow += seconds;
+      if (secondsAtOrBelow >= middleSeconds * .1) low ??= power;
+      if (secondsAtOrBelow >= middleSeconds * .9) {
+        return power - low! >= .06 - 1e-9;
+      }
+    }
+    return false;
+  }
+
   double get peakIntensity => choice.workout.segments.fold<double>(
     0,
     (peak, segment) => math.max(peak, segment.maxPower),
@@ -70,18 +137,33 @@ class CoachCandidate {
     var shortHard = 0;
     var longHard = 0;
     var sustained = 0;
+    var workSeconds = 0;
+    var aboveThreshold = 0;
+    void finishEffort() {
+      if (workSeconds <= 120) {
+        shortHard += aboveThreshold;
+      } else {
+        longHard += aboveThreshold;
+        if (workSeconds >= 180) sustained += workSeconds;
+      }
+      workSeconds = 0;
+      aboveThreshold = 0;
+    }
+
     for (final segment in choice.workout.segments) {
       final power = segment.minPower;
-      if (power >= 1.05) {
-        if (segment.duration <= 120) {
-          shortHard += segment.duration;
-        } else {
-          longHard += segment.duration;
-        }
-      } else if (power >= .85 && segment.duration >= 180) {
-        sustained += segment.duration;
+      if (power >= .85 &&
+          segment.type != SegmentType.warmup &&
+          segment.type != SegmentType.cooldown) {
+        // Adjacent threshold steps form one sustained effort, even when an
+        // over-under workout encodes each power change as a short interval.
+        workSeconds += segment.duration;
+        if (power >= 1.05) aboveThreshold += segment.duration;
+      } else {
+        finishEffort();
       }
     }
+    finishEffort();
     if (shortHard >= 180) return CoachSession.shortHiit;
     if (longHard >= 480 || sustained >= 600) {
       return CoachSession.longIntervals;
@@ -152,18 +234,69 @@ class WorkoutCoach {
       });
     final result = <CoachRide>[];
     for (final ride in ordered) {
-      if (result.any(
+      final duplicate = result.indexWhere(
         (other) =>
             other.id == ride.id ||
             (!(other.remote && ride.remote) &&
                 other.start.difference(ride.start).inSeconds.abs() <= 60 &&
                 (other.seconds - ride.seconds).abs() <=
                     math.max(30, ride.seconds * .03)),
-      ))
+      );
+      if (duplicate >= 0) {
+        final kept = result[duplicate];
+        if (ride.hasQualityEfforts && !kept.hasQualityEfforts) {
+          result[duplicate] = CoachRide(
+            id: kept.id,
+            start: kept.start,
+            seconds: kept.seconds,
+            tss: kept.tss,
+            estimated: kept.estimated,
+            remote: kept.remote,
+            hasQualityEfforts: true,
+          );
+        }
         continue;
+      }
       result.add(ride);
     }
     return result;
+  }
+
+  // Use measured efforts when available. With summary-only rides, infer
+  // sustained intensity from load and duration (TSS = hours × IF² × 100).
+  static bool _isQualityRide(CoachRide ride) =>
+      ride.hasQualityEfforts ||
+      (ride.seconds >= 1200 &&
+          ride.tss != null &&
+          ride.tss! * 36 / ride.seconds >= .83 * .83);
+
+  static CoachRange? _weeklyRange(
+    List<CoachRide> rides,
+    DateTime now,
+    CoachGoal goal,
+  ) {
+    final weeks = List<double>.filled(4, 0);
+    var sessions = 0;
+    for (final ride in rides) {
+      final bucket = now.difference(ride.start).inDays ~/ 7 - 1;
+      if (bucket < 0 || bucket >= weeks.length) continue;
+      if (ride.tss == null) return null;
+      weeks[bucket] += ride.tss!;
+      sessions++;
+    }
+    if (sessions < 6 || weeks.where((load) => load > 0).length < 3) {
+      return null;
+    }
+    // The median keeps a single race week from setting next week's budget.
+    weeks.sort();
+    final typicalWeek = (weeks[1] + weeks[2]) / 2;
+    final factors = switch (goal) {
+      CoachGoal.returning => (.65, .85),
+      CoachGoal.consistent => (.90, 1.05),
+      CoachGoal.endurance => (1.0, 1.10),
+      CoachGoal.performance => (1.0, 1.12),
+    };
+    return CoachRange(typicalWeek * factors.$1, typicalWeek * factors.$2);
   }
 
   static CoachAdvice recommend({
@@ -203,201 +336,206 @@ class WorkoutCoach {
     // Current CTL/ATL already model accumulated load. A simple weekly average
     // is a fallback, not another ceiling that can veto that model.
     final useFitnessModel = !manual && (recovery?.fitness ?? 0) > 0;
-    if (!manual) {
-      target = null;
-      final prior = rides
-          .where((r) => !r.start.isAfter(now.subtract(const Duration(days: 7))))
-          .toList();
-      // Avoid inventing a training baseline from one or two saved rides.
-      if (!incomplete &&
-          prior.length >= 6 &&
-          prior.every((r) => r.tss != null) &&
-          prior.any(
-            (r) => r.start.isBefore(now.subtract(const Duration(days: 21))),
-          )) {
-        final weeks = List<double>.filled(4, 0);
-        for (final ride in prior) {
-          final bucket =
-              (now.difference(ride.start).inSeconds / (7 * 86400)).floor() - 1;
-          if (bucket >= 0 && bucket < 4) weeks[bucket] += ride.tss!;
-        }
-        final average = weeks.reduce((a, b) => a + b) / 4;
-        final factors = switch (goal) {
-          CoachGoal.returning => (.65, .85),
-          CoachGoal.consistent => (.85, 1.0),
-          CoachGoal.endurance => (.9, 1.08),
-          CoachGoal.performance => (.9, 1.1),
-        };
-        if (average > 0)
-          target = CoachRange(average * factors.$1, average * factors.$2);
-      }
-    }
+    if (!manual) target = incomplete ? null : _weeklyRange(rides, now, goal);
+    final loads =
+        rides
+            .map((ride) => ride.tss)
+            .whereType<double>()
+            .where((load) => load > 0)
+            .toList()
+          ..sort();
+    final middle = loads.length ~/ 2;
+    final usualLoad = loads.isEmpty
+        ? (recovery?.fitness ?? 30.0)
+        : (loads[middle] + loads[(loads.length - 1) ~/ 2]) / 2;
     final lastDay = week
         .where((r) => r.start.isAfter(now.subtract(const Duration(hours: 24))))
         .fold<double>(0, (sum, r) => sum + (r.tss ?? 0));
-    final atCeiling =
-        !useFitnessModel && target != null && total >= target.high;
+    final established = loads.length >= 3 || useFitnessModel;
     final recentHard =
-        lastDay >=
-        (target == null ? 100 : (target.high * .55).clamp(90.0, 150.0));
+        lastDay >= (established ? (usualLoad * 1.8).clamp(90.0, 150.0) : 100);
     final recentLoad =
-        lastDay >= (target == null ? 50 : (target.high * .3).clamp(45.0, 80.0));
-    bool isHardRide(CoachRide ride) {
-      if (ride.tss == null || ride.seconds < 1200 || ride.tss! < 40) {
-        return false;
-      }
-      final intensity = math.sqrt(ride.tss! * 36 / ride.seconds);
-      // Short interval sessions can have modest average load because of the
-      // recovery steps. Longer rides need stronger evidence of intensity.
-      return intensity >= .85 || (ride.seconds <= 3000 && intensity >= .75);
-    }
-
-    final hardRecently = week
-        .where(
-          (r) =>
-              r.start.isAfter(now.subtract(const Duration(hours: 48))) &&
-              isHardRide(r),
-        )
-        .isNotEmpty;
-    // Frequency alone says nothing about load: four short recovery spins can
-    // be easier than one long ride. Rest requires load or recovery evidence.
-    // A full rolling week calls for an easy day, not repeated full rest days
-    // until the oldest ride falls out of the seven-day window.
-    final rest = recentHard || recovery?.rest == true;
-    // Missing individual summaries do not erase today's established CTL/ATL.
-    // Keep unknown TSS unknown, and use the aggregate model when available.
-    final uncertain = !useFitnessModel && (incomplete || unknown > 0);
-    final easy =
-        rest ||
-        recovery?.easeOff == true ||
-        atCeiling ||
-        recentLoad ||
-        uncertain ||
-        (!useFitnessModel && (target == null || total >= target.low)) ||
-        goal == CoachGoal.returning ||
-        hardRecently;
-    final usualSessions = rides.where((r) => r.tss != null).toList();
-    final usualLoad = usualSessions.isEmpty
-        ? (useFitnessModel ? recovery!.fitness! : 30.0)
-        : usualSessions.fold<double>(0, (sum, r) => sum + r.tss!) /
-              usualSessions.length;
-    // Planned TSS is an estimate. A 15% per-session cap excluded most of the
-    // bundled library, making one workout win on almost every fresh day.
-    final sessionLimit = math
-        .max(usualLoad * 1.3, usualLoad + 20)
-        .clamp(30.0, 90.0);
-    final desired = easy
-        ? 20.0
-        : math.min(
-            sessionLimit,
-            useFitnessModel
-                ? usualLoad.clamp(20.0, 65.0)
-                : ((target!.low - total) / 2).clamp(20.0, 65.0),
-          );
+        lastDay >= (established ? (usualLoad * .95).clamp(45.0, 85.0) : 50);
+    final quality = week.where(_isQualityRide).toList()
+      ..sort((a, b) => b.start.compareTo(a.start));
+    final hardRecently =
+        quality.isNotEmpty &&
+        quality.first.start
+            .add(Duration(seconds: quality.first.seconds))
+            .isAfter(now.subtract(const Duration(hours: 48)));
     final remaining = useFitnessModel || target == null
         ? double.infinity
-        : math.max(0, target.high - total);
-    final preferredIntensity = easy
-        ? .55
-        : goal == CoachGoal.performance
-        ? .85
-        : .7;
-    final qualityWeek = week.where((ride) {
-      if (isHardRide(ride)) return true;
-      if (ride.tss == null || ride.seconds < 1200 || ride.tss! < 65) {
-        return false;
-      }
-      return math.sqrt(ride.tss! * 36 / ride.seconds) >= .75;
-    }).length;
+        : math.max(0.0, target.high - total);
+    // A user-selected range is a budget. An inferred ceiling calls for light
+    // riding while earlier sessions move out of the rolling window.
+    final manualBudgetSpent = manual && remaining < 5;
+    final rest = recentHard || recovery?.rest == true || manualBudgetSpent;
+    final atCeiling = remaining == 0;
+    final nearCeiling =
+        target != null &&
+        !useFitnessModel &&
+        ((total >= target.low && total > 0) || remaining < 25);
+    final uncertain = !useFitnessModel && (incomplete || unknown > 0);
+    final returningFromBreak =
+        !useFitnessModel &&
+        rides.any((ride) => now.difference(ride.start).inDays >= 14) &&
+        rides.where((ride) => now.difference(ride.start).inDays < 14).length <
+            2;
+    final easy =
+        rest ||
+        usualLoad < 10 ||
+        recovery?.easeOff == true ||
+        recentLoad ||
+        hardRecently ||
+        uncertain ||
+        atCeiling ||
+        nearCeiling ||
+        goal == CoachGoal.returning ||
+        returningFromBreak ||
+        (!useFitnessModel && (target == null || loads.length < 3));
+
     final day =
         DateTime.utc(now.year, now.month, now.day).millisecondsSinceEpoch ~/
         Duration.millisecondsPerDay;
-    final canDoIntervals =
+    // A second quality day requires aerobic work between demanding sessions.
+    // Missing load summaries cannot establish that those rides were easy.
+    final aerobicSinceQuality = week.any(
+      (ride) =>
+          (quality.isEmpty || ride.start.isAfter(quality.first.start)) &&
+          ride.seconds >= 1800 &&
+          ride.tss != null &&
+          !_isQualityRide(ride),
+    );
+    final canDoQuality =
         !easy &&
-        (goal == CoachGoal.performance || goal == CoachGoal.endurance) &&
-        qualityWeek < (goal == CoachGoal.performance ? 2 : 1);
-    final canDoSustained =
-        !easy && goal == CoachGoal.consistent && qualityWeek == 0;
-    final preferredSession = canDoIntervals
-        ? goal == CoachGoal.performance && (day + qualityWeek).isEven
-              ? CoachSession.shortHiit
-              : CoachSession.longIntervals
-        : CoachSession.steady;
-    double score(CoachCandidate c) =>
-        (c.tss - desired).abs() / desired +
-        (c.intensity - preferredIntensity).abs() * 2;
-    CoachCandidate? pick(List<CoachCandidate> options) {
-      if (options.isEmpty) return null;
-      final best = score(options.first);
-      final close = options.where((c) => score(c) <= best + .2).toList()
+        unknown == 0 &&
+        !incomplete &&
+        loads.isNotEmpty &&
+        usualLoad >= 28 &&
+        (quality.isEmpty ||
+            (goal == CoachGoal.performance &&
+                quality.length == 1 &&
+                aerobicSinceQuality &&
+                week.length >= 3));
+    final preferredSession = switch (goal) {
+      CoachGoal.performance when canDoQuality =>
+        (day + quality.length).isEven
+            ? CoachSession.shortHiit
+            : CoachSession.longIntervals,
+      CoachGoal.endurance when canDoQuality && aerobicSinceQuality =>
+        CoachSession.longIntervals,
+      CoachGoal.consistent when canDoQuality && day.isEven =>
+        CoachSession.longIntervals,
+      _ => CoachSession.steady,
+    };
+
+    final (
+      preferredIntensity,
+      maxIntensity,
+      maxPeak,
+    ) = switch (preferredSession) {
+      _ when easy => (.56, .65, .70),
+      CoachSession.steady => (.70, .80, .80),
+      CoachSession.longIntervals when goal == CoachGoal.performance => (
+        .86,
+        .96,
+        1.08,
+      ),
+      CoachSession.longIntervals => (.79, .89, .95),
+      CoachSession.shortHiit => (.84, .96, 1.25),
+    };
+    final maxSeconds = easy
+        ? 2700
+        : goal == CoachGoal.endurance
+        ? 9000
+        : 7200;
+    // Size the session from a typical completed ride. Goal changes the dose.
+    // Fatigue and the remaining budget can only reduce it.
+    final progression = switch (goal) {
+      CoachGoal.performance when canDoQuality => 1.38,
+      CoachGoal.endurance => 1.30,
+      _ => 1.15,
+    };
+    // Grow beyond a frequently tolerated larger ride by at most one fifth.
+    // Rounding down the percentile excludes a single exceptional ride.
+    final upperLoad = loads.length < 2
+        ? usualLoad
+        : loads[((loads.length - 1) * .8).floor()];
+    final progressionLimit = easy ? double.infinity : upperLoad * 1.20;
+    final sessionLoad = easy
+        ? (loads.isEmpty && !useFitnessModel
+              ? 20.0
+              : (usualLoad * .45).clamp(3.0, 23.0))
+        : (usualLoad * progression).clamp(5.0, 140.0);
+    // Include warm-up and rests when translating the duration limit into TSS.
+    final tssPerMinute = switch (preferredSession) {
+      _ when easy => .51,
+      CoachSession.steady => .79,
+      CoachSession.longIntervals when goal == CoachGoal.performance => 1.07,
+      _ => 1.00,
+    };
+    final maxTss = math.min(
+      math.min(
+        progressionLimit,
+        math.min(sessionLoad * 1.1, maxSeconds / 60 * tssPerMinute),
+      ),
+      manual || !easy ? remaining : double.infinity,
+    );
+    final desired = math.min(sessionLoad, maxTss);
+    double score(CoachCandidate candidate) =>
+        (candidate.tss - desired).abs() / desired +
+        (candidate.intensity - preferredIntensity).abs();
+    // A similar TSS can come from very different sessions. Match the planned
+    // stimulus and its safety bounds before comparing estimated load.
+    final matching =
+        rest
+              ? <CoachCandidate>[]
+              : candidates
+                    .where(
+                      (c) =>
+                          c.tss <= maxTss &&
+                          (c.tss - desired).abs() <= desired * .10 &&
+                          c.seconds <= maxSeconds &&
+                          c.intensity <= maxIntensity &&
+                          c.peakIntensity <= maxPeak &&
+                          c.session == preferredSession &&
+                          c.hasVariedMainSet,
+                    )
+                    .toList()
+          ..sort((a, b) => score(a).compareTo(score(b)));
+    CoachCandidate? selected;
+    if (matching.isNotEmpty) {
+      final best = score(matching.first);
+      final close = matching.where((c) => score(c) <= best + .05).toList()
         ..sort((a, b) => a.choice.name.compareTo(b.choice.name));
-      // Performance alternates the session type each day. Rotate within each
-      // type's own sequence so the same parity does not always pick one name.
-      final rotation = canDoIntervals && goal == CoachGoal.performance
+      final rotation =
+          goal == CoachGoal.performance &&
+              preferredSession != CoachSession.steady
           ? day ~/ 2
           : day;
-      return close[rotation % close.length];
+      selected = close[rotation % close.length];
+    } else if (!rest) {
+      selected = generateCoachWorkout(
+        session: preferredSession,
+        goal: goal,
+        easy: easy,
+        targetTss: desired,
+        maxTss: maxTss,
+        maxSeconds: maxSeconds,
+        maxIntensity: maxIntensity,
+        maxPeak: maxPeak,
+        variation: day,
+      );
     }
-
-    final eligible =
-        candidates
-            .where(
-              (c) =>
-                  c.intensity <=
-                      (easy
-                          ? .65
-                          : goal == CoachGoal.performance
-                          ? 1.0
-                          : goal == CoachGoal.endurance
-                          ? .9
-                          : .8) &&
-                  c.tss <= (easy ? 35 : sessionLimit) &&
-                  // A low overall intensity can still hide short hard bursts.
-                  (canDoIntervals ||
-                      (canDoSustained && c.peakIntensity <= .95) ||
-                      c.peakIntensity <= .8) &&
-                  c.seconds <=
-                      (easy
-                          ? 2700
-                          : goal == CoachGoal.endurance
-                          ? 7200
-                          : 5400) &&
-                  (easy || c.tss <= remaining) &&
-                  (canDoIntervals ||
-                      c.session == CoachSession.steady ||
-                      (canDoSustained &&
-                          c.session == CoachSession.longIntervals &&
-                          c.peakIntensity <= .95)),
-            )
-            .toList()
-          ..sort((a, b) => score(a).compareTo(score(b)));
-    // Pick the planned stimulus among reasonably sized sessions. If the
-    // library lacks it, use the closest safe workout instead.
-    final matching = eligible
-        .where(
-          (c) =>
-              (c.session == preferredSession ||
-                  (canDoSustained &&
-                      c.session == CoachSession.longIntervals &&
-                      c.peakIntensity <= .95)) &&
-              c.tss >= desired * .65 &&
-              c.tss <= desired * 1.35,
-        )
-        .toList();
-    // A library mismatch is not evidence that the rider needs a rest day.
-    final noMatch = !rest && eligible.isEmpty;
-    final selected = rest ? null : (pick(matching) ?? pick(eligible));
+    final noMatch = !rest && selected == null;
     final seen = <String>{if (selected != null) selected.choice.content};
-    final alternatives = selected == null
-        ? <CoachCandidate>[]
-        : eligible
-              .where(
-                (c) =>
-                    c.session == selected.session &&
-                    (c.tss - selected.tss).abs() <= selected.tss * .1 &&
-                    seen.add(c.choice.content),
-              )
-              .toList();
+    final alternatives = <CoachCandidate>[
+      if (selected != null)
+        for (final candidate in matching)
+          if ((candidate.tss - selected.tss).abs() <= selected.tss * .1 &&
+              seen.add(candidate.choice.content))
+            candidate,
+    ];
     return CoachAdvice(
       title: rest
           ? 'Take a rest day'
@@ -405,44 +543,42 @@ class WorkoutCoach {
           ? 'Explore a different ride'
           : easy
           ? 'Keep it comfortable'
-          : goal == CoachGoal.performance
-          ? 'A little more challenge'
-          : 'Build a steady week',
+          : switch (preferredSession) {
+              CoachSession.shortHiit => 'Build high-end power',
+              CoachSession.longIntervals => 'Build sustained power',
+              CoachSession.steady => 'Build aerobic endurance',
+            },
       reason: recovery?.rest == true
           ? recovery!.reason!
           : recentHard
           ? 'You have accumulated substantial training load in the last 24 hours. Favor recovery today.'
+          : manualBudgetSpent
+          ? 'You have less than 5 TSS left in your chosen weekly range. Take today to recover.'
           : noMatch
           ? 'No available workout fits today’s suggested effort. Browse for a shorter or gentler ride.'
           : recovery?.easeOff == true
           ? recovery!.reason!
-          : atCeiling
-          ? 'You have reached your usual weekly training load. Keep today easy and let that work settle.'
+          : atCeiling || nearCeiling
+          ? 'You are near your weekly training load target. Ride easily today and let that work settle.'
           : recentLoad
           ? 'You have already put in a solid ride in the last 24 hours. Keep the next session easy.'
+          : hardRecently
+          ? 'You completed a harder ride within the last two days. Spin easily between quality sessions.'
           : uncertain
           ? 'Some recent ride data is unavailable. An easy session is a better starting point for now.'
-          : goal == CoachGoal.returning
-          ? 'Keep the effort gentle as you ease back into a routine.'
-          : hardRecently
-          ? 'You have done a harder ride recently. Keep this session easy.'
-          : !useFitnessModel && target == null
+          : goal == CoachGoal.returning || returningFromBreak
+          ? 'Rebuild your routine with gentle changes of pace before adding harder efforts.'
+          : usualLoad < 10
+          ? 'Start with a short spin. Gentle changes of pace keep the load close to your recent training.'
+          : easy
           ? 'We are still learning your routine. Start comfortably while you build up a few weeks of ride history.'
-          : !useFitnessModel && total >= target!.low
-          ? 'You are keeping up with your usual routine. An easy ride leaves room for recovery.'
-          : matching.isNotEmpty && preferredSession == CoachSession.shortHiit
-          ? 'Short, hard intervals support your performance goal. Keep harder sessions spaced out with easier riding.'
-          : matching.isNotEmpty &&
-                preferredSession == CoachSession.longIntervals
-          ? 'Longer intervals build sustained power for your goal. Keep harder sessions spaced out with easier riding.'
-          : goal == CoachGoal.consistent &&
-                selected?.session == CoachSession.longIntervals
-          ? 'A controlled sustained session adds variety while keeping the week manageable.'
-          : useFitnessModel
-          ? 'Your current fitness and fatigue leave room for ${goal == CoachGoal.performance ? 'a little more challenge' : 'a steady session'}, with the workout sized to ${usualSessions.isEmpty ? 'your current training load' : 'your recent rides'}.'
-          : goal == CoachGoal.performance
-          ? 'Your recent rides leave room for a little more challenge, within the effort you are used to.'
-          : 'Your recent rides leave room for a steady session to support your goal.',
+          : '${useFitnessModel ? 'Your current fitness and fatigue leave' : 'Your recent training load leaves'} room for about ${desired.round()} TSS. '
+                '${switch (preferredSession) {
+                  CoachSession.shortHiit => 'Short, hard repetitions develop high-end power, with easy riding between efforts.',
+                  CoachSession.longIntervals => 'Sustained intervals build the power you can hold for longer efforts.',
+                  CoachSession.steady when quality.isNotEmpty => 'You already have quality work this week. Extend your aerobic endurance with controlled changes of pace.',
+                  CoachSession.steady => 'Accumulate aerobic riding time with controlled changes of pace.',
+                }}',
       weekTss: total,
       recommendedTss: rest ? 0 : desired,
       rides: week.length,

@@ -10,13 +10,20 @@ CoachCandidate candidate(
   double power,
   int seconds, {
   String source = 'BUILT-IN',
-}) => CoachCandidate.fromChoice(
-  WorkoutLobbyChoice(
-    source: source,
-    content:
-        '<workout_file><name>$name</name><workout><SteadyState Duration="$seconds" Power="$power"/></workout></workout_file>',
-  ),
-)!;
+  bool varied = true,
+}) {
+  final steps = varied
+      ? '<IntervalsT Repeat="2" OnDuration="${seconds ~/ 4}" OffDuration="${seconds ~/ 4}" OnPower="${power + .045}" OffPower="${power - .045}"/>'
+      : '<SteadyState Duration="$seconds" Power="$power"/>';
+  return CoachCandidate.fromChoice(
+    WorkoutLobbyChoice(
+      source: source,
+      content:
+          '<workout_file><name>$name</name><workout>$steps</workout></workout_file>',
+    ),
+  )!;
+}
+
 CoachRide ride(
   int days,
   double? tss, {
@@ -43,8 +50,14 @@ final choices = [
 void main() {
   test('steady power estimates and ramp profiles use normalized intensity', () {
     expect(normalizedPower(List.filled(3600, 200)), 200);
-    expect(candidate('Threshold', 1, 3600).tss, closeTo(100, .01));
-    expect(candidate('Half power', .5, 3600).tss, closeTo(25, .01));
+    expect(
+      candidate('Threshold', 1, 3600, varied: false).tss,
+      closeTo(100, .01),
+    );
+    expect(
+      candidate('Half power', .5, 3600, varied: false).tss,
+      closeTo(25, .01),
+    );
     expect(
       normalizedPower([
         ...List.filled(1800, 100.0),
@@ -56,7 +69,7 @@ void main() {
 
   test('trained goals allow intervals while returning stays gentle', () {
     final endurance = WorkoutCoach.recommend(
-      history: baseline(),
+      history: [...baseline(), ride(3, 40)],
       candidates: choices,
       now: now,
       goal: CoachGoal.endurance,
@@ -74,8 +87,8 @@ void main() {
       goal: CoachGoal.returning,
     );
     expect(endurance.candidate!.session, CoachSession.longIntervals);
-    expect(performance.candidate!.choice.name, 'Tempo');
-    expect(returning.candidate!.choice.name, 'Easy spin');
+    expect(performance.candidate!.session, isNot(CoachSession.steady));
+    expect(returning.candidate!.intensity, lessThanOrEqualTo(.65));
   });
 
   test('short HIIT and sustained intervals alternate across ready days', () {
@@ -120,6 +133,20 @@ void main() {
     );
   });
 
+  test('continuous over-unders count as sustained work across short steps', () {
+    final overUnders = CoachCandidate.fromChoice(
+      WorkoutLobbyChoice(
+        source: 'YOUR LIBRARY',
+        content:
+            '<workout_file><workout>'
+            '<IntervalsT Repeat="10" OnDuration="30" OffDuration="60" OnPower="1.08" OffPower=".95"/>'
+            '</workout></workout_file>',
+      ),
+    )!;
+    expect(overUnders.session, CoachSession.longIntervals);
+    expect(overUnders.hasVariedMainSet, isTrue);
+  });
+
   test(
     'equally suitable workouts rotate by day and stay stable within a day',
     () {
@@ -150,7 +177,7 @@ void main() {
     final sustained = candidate('Sustained', .85, 2400);
     final tuesday = now.add(const Duration(days: 5));
     final shiftedHistory = [
-      for (final r in baseline())
+      for (final r in [...baseline(), ride(3, 40)])
         CoachRide(
           id: r.id,
           start: r.start.add(const Duration(days: 5)),
@@ -180,7 +207,7 @@ void main() {
       goal: CoachGoal.endurance,
     );
     expect(afterHard.rest, isFalse);
-    expect(afterHard.candidate!.choice.name, 'Easy');
+    expect(afterHard.candidate!.intensity, lessThanOrEqualTo(.65));
   });
 
   test('completed quality sessions limit further intervals this week', () {
@@ -243,10 +270,11 @@ void main() {
       candidates: [bursts],
       now: now,
     );
-    expect(advice.candidate, isNull);
+    expect(advice.candidate!.peakIntensity, lessThanOrEqualTo(.8));
+    expect(advice.candidate!.choice.source, 'COACH GENERATED');
   });
 
-  test('no suitable library workout is not reported as a need for rest', () {
+  test('an empty library produces a ride at the prescribed load', () {
     final advice = WorkoutCoach.recommend(
       history: baseline(),
       candidates: [],
@@ -254,9 +282,69 @@ void main() {
       goal: CoachGoal.performance,
     );
     expect(advice.rest, isFalse);
-    expect(advice.title, 'Explore a different ride');
-    expect(advice.reason, contains('No available workout'));
-    expect(advice.candidate, isNull);
+    final generated = advice.candidate!;
+    expect(generated.choice.source, 'COACH GENERATED');
+    expect(
+      generated.tss,
+      closeTo(advice.recommendedTss, advice.recommendedTss * .1),
+    );
+    expect(generated.hasVariedMainSet, isTrue);
+  });
+
+  test('flat main sets, cosmetic ramps and isolated power spikes are excluded', () {
+    CoachCandidate fromSteps(String steps) => CoachCandidate.fromChoice(
+      WorkoutLobbyChoice(
+        source: 'YOUR LIBRARY',
+        content: '<workout_file><workout>$steps</workout></workout_file>',
+      ),
+    )!;
+    const flat = '<SteadyState Duration="1500" Power=".58"/>';
+    for (final steps in [
+      flat,
+      '<Warmup Duration="300" PowerLow=".3" PowerHigh=".58"/>'
+          '$flat<Cooldown Duration="300" PowerLow=".3" PowerHigh=".58"/>',
+      '<SteadyState Duration="120" Power=".4"/>$flat'
+          '<SteadyState Duration="120" Power=".4"/>',
+      '<SteadyState Duration="600" Power=".50"/>'
+          '<SteadyState Duration="1200" Power=".70"/>'
+          '<SteadyState Duration="600" Power=".50"/>',
+      '<SteadyState Duration="600" Power=".50"/>'
+          '<IntervalsT Repeat="2" OnDuration="300" OffDuration="300" OnPower=".70" OffPower=".70"/>'
+          '<SteadyState Duration="600" Power=".50"/>',
+      '$flat<SteadyState Duration="5" Power=".75"/>$flat',
+      '<IntervalsT Repeat="10" OnDuration="100" OffDuration="100" OnPower=".62" OffPower=".61"/>',
+    ]) {
+      expect(fromSteps(steps).hasVariedMainSet, isFalse, reason: steps);
+    }
+    expect(
+      fromSteps(
+        '<Ramp Duration="1200" PowerLow=".53" PowerHigh=".72"/>',
+      ).hasVariedMainSet,
+      isTrue,
+    );
+  });
+
+  test('a varied library match wins and mismatches generate a substitute', () {
+    CoachAdvice pick(List<CoachCandidate> candidates) =>
+        WorkoutCoach.recommend(history: [], candidates: candidates, now: now);
+    final target = pick([]).recommendedTss;
+    final seconds = (target * 3600 / candidate('Reference', .6, 3600).tss)
+        .round();
+    final fit = candidate('Rolling recovery', .6, seconds);
+    final flat = candidate('Flat recovery', .6, seconds, varied: false);
+    final mismatch = candidate('Tiny spin', .6, 400);
+    final matched = pick([fit, flat, mismatch]);
+    expect(matched.candidate, same(fit));
+    expect(matched.alternatives, isEmpty);
+    for (final catalog in [
+      [flat],
+      [mismatch],
+    ]) {
+      final replacement = pick(catalog).candidate!;
+      expect(replacement.choice.source, 'COACH GENERATED');
+      expect(replacement.tss, closeTo(target, target * .10));
+      expect(replacement.hasVariedMainSet, isTrue);
+    }
   });
 
   test('weekly load suggests easy riding; a hard last day suggests rest', () {
@@ -303,14 +391,14 @@ void main() {
       goal: CoachGoal.performance,
     );
     expect(advice.rest, isFalse);
-    expect(advice.candidate!.choice.name, 'Easy spin');
+    expect(advice.candidate!.intensity, lessThanOrEqualTo(.65));
     expect(advice.reason, contains('solid ride'));
   });
 
   test(
     'four consecutive rides are judged by load, not the number of rides',
     () {
-      final spin = candidate('15 minute spin', .5, 900);
+      final spin = candidate('15 minute spin', .5, 900, varied: false);
       expect(spin.tss, closeTo(6.25, .01));
       final easy = WorkoutCoach.recommend(
         history: [
@@ -359,7 +447,12 @@ void main() {
         goal: CoachGoal.performance,
       );
       final spin = candidate('15 minute spin', .5, 900);
-      final longRide = candidate('Four hour endurance', .75, 14400);
+      final longRide = candidate(
+        'Four hour endurance',
+        .75,
+        14400,
+        varied: false,
+      );
       expect(longRide.tss, closeTo(225, .01));
       expect(after(spin).rides, 1);
       expect(after(longRide).rides, 1);

@@ -183,6 +183,32 @@ void main() {
       expect(File('${file.path}.coach.json').existsSync(), isTrue);
       final cached = readCoachHistory(args);
       expect(cached.single.tss, first.single.tss);
+      expect(cached.single.hasQualityEfforts, first.single.hasQualityEfforts);
+      final sidecar = File('${file.path}.coach.json');
+      final summary = jsonDecode(sidecar.readAsStringSync()) as Map;
+      expect(summary['power180'], greaterThan(0));
+      // Reassess an export without a recorded FTP against the current FTP.
+      summary['ftp'] = null;
+      summary['power180'] = 225;
+      summary['power600'] = 160;
+      sidecar.writeAsStringSync(jsonEncode(summary));
+      final intervals = readCoachHistory(args).single;
+      expect(intervals.hasQualityEfforts, isTrue);
+      expect(
+        readCoachHistory({...args, 'ftp': 250.0}).single.hasQualityEfforts,
+        isFalse,
+      );
+      // The cloud summary supplies load while the local FIT supplies intensity.
+      final cloud = CoachRide(
+        id: 'remote',
+        start: intervals.start,
+        seconds: intervals.seconds,
+        tss: 42,
+        remote: true,
+      );
+      final merged = WorkoutCoach.mergeRides([intervals, cloud]).single;
+      expect(merged.tss, 42);
+      expect(merged.hasQualityEfforts, isTrue);
       expect(
         readCoachHistory({
           ...args,

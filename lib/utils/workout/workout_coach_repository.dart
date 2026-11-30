@@ -402,7 +402,7 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
       if (cacheFile.existsSync()) {
         final saved = jsonDecode(cacheFile.readAsStringSync());
         if (saved is Map<String, dynamic> &&
-            saved['version'] == 1 &&
+            saved['version'] == 2 &&
             saved['modified'] == stat.modified.millisecondsSinceEpoch)
           summary = saved;
       }
@@ -450,12 +450,17 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
         final np =
             session.normalizedPower?.toDouble() ??
             (powers.isEmpty ? null : normalizedPower(powers));
+        // Keep the power reached for at least 3 and 10 cumulative minutes.
+        // These remain usable when the rider changes their fallback FTP.
+        powers.sort((a, b) => b.compareTo(a));
         summary = {
-          'version': 1,
+          'version': 2,
           'modified': stat.modified.millisecondsSinceEpoch,
           'start': start.toIso8601String(),
           'seconds': seconds,
           'np': np,
+          if (powers.length >= 180) 'power180': powers[179],
+          if (powers.length >= 600) 'power600': powers[599],
           'ftp': session.thresholdPower,
           'tss': session.trainingStressScore,
         };
@@ -486,6 +491,11 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
           seconds: seconds,
           tss: tss?.toDouble(),
           estimated: recorded == null,
+          hasQualityEfforts:
+              threshold.isFinite &&
+              threshold > 0 &&
+              ((summary['power180'] as num? ?? 0) >= threshold * 1.05 ||
+                  (summary['power600'] as num? ?? 0) >= threshold * .90),
         ),
       );
     } catch (_) {

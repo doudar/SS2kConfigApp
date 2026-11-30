@@ -258,6 +258,13 @@ void main() {
         ],
         note: 'Intervals.icu + saved rides',
       );
+      final expected = WorkoutCoach.recommend(
+        now: now,
+        history: data.history,
+        wellness: data.wellness,
+        candidates: data.candidates,
+        goal: data.goal,
+      );
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData.dark(),
@@ -275,12 +282,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('A little more challenge'), findsOneWidget);
-      expect(find.text('Tempo'), findsOneWidget);
+      expect(find.text(expected.title), findsOneWidget);
+      expect(find.text(expected.candidate!.choice.name), findsOneWidget);
+      expect(find.text('Load suggested ride'), findsOneWidget);
       expect(find.text('5 completed rides in the last 7 days'), findsOneWidget);
       expect(find.textContaining('data is unavailable'), findsNothing);
       expect(find.textContaining('still learning'), findsNothing);
-      expect(find.textContaining('Est. TSS 48'), findsOneWidget);
+      expect(
+        find.textContaining('Est. TSS ${expected.candidate!.tss.round()}'),
+        findsOneWidget,
+      );
       expect(find.text('45'), findsOneWidget);
       expect(find.text('49'), findsOneWidget);
       expect(find.text('-4'), findsOneWidget);
@@ -288,10 +299,11 @@ void main() {
     },
   );
   testWidgets(
-    'local suggestion is usable while remote hangs; goal and selection do not start rides',
+    'flat-only library offers a generated ride while remote history is pending',
     (tester) async {
       final remote = Completer<CoachData>();
       var loads = 0, selects = 0;
+      WorkoutLobbyChoice? selected;
       CoachGoal? goal;
       await tester.pumpWidget(
         MaterialApp(
@@ -300,7 +312,10 @@ void main() {
             body: SingleChildScrollView(
               child: WorkoutCoachCard(
                 ftp: 200,
-                onSelect: (_) => selects++,
+                onSelect: (choice) {
+                  selected = choice;
+                  selects++;
+                },
                 onBrowse: () {},
                 saveGoal: (value) async => goal = value,
                 load: (_, {bool refreshRemote = false}) async {
@@ -315,13 +330,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Easy ride'), findsOneWidget);
       expect(selects, 0);
-      expect(find.textContaining('Est. TSS 15'), findsOneWidget);
+      expect(find.text('Easy ride'), findsNothing);
+      expect(find.textContaining('COACH GENERATED'), findsOneWidget);
       expect(find.textContaining('weekly range'), findsNothing);
       await tester.ensureVisible(find.text('Load suggested ride'));
       await tester.tap(find.text('Load suggested ride'));
       expect(selects, 1);
+      expect(find.text(selected!.name), findsOneWidget);
+      expect(selected!.estimatedTss, greaterThan(0));
+      expect(selected!.workout.segments.length, greaterThan(3));
       await tester.ensureVisible(
         find.byType(DropdownButtonFormField<CoachGoal>),
       );

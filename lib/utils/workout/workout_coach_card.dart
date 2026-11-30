@@ -37,6 +37,7 @@ class WorkoutCoachCard extends StatefulWidget {
 class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     with WidgetsBindingObserver {
   CoachData? _data;
+  CoachAdvice? _advice;
   WorkoutLobbyChoice? _todayChoice;
   int _todayRevision = 0;
   CoachGoal? _goal;
@@ -62,6 +63,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     unawaited(_refreshToday());
     setState(() {
       _data = null;
+      _advice = null;
       _alternativeContent = null;
     });
     try {
@@ -112,6 +114,19 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     }
   }
 
+  void _updateAdvice(CoachData data) {
+    _data = data;
+    _goal ??= data.goal;
+    _advice = WorkoutCoach.recommend(
+      history: data.history,
+      candidates: data.candidates,
+      now: DateTime.now(),
+      goal: _goal!,
+      incomplete: data.incomplete,
+      wellness: data.wellness,
+    );
+  }
+
   Future<void> _refresh() async {
     final revision = ++_revision;
     if (mounted) setState(() => _refreshing = true);
@@ -121,13 +136,12 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
       final local = await widget.load(widget.ftp, refreshRemote: false);
       if (!mounted || revision != _revision) return;
       setState(() {
-        _data = local;
-        _goal ??= local.goal;
+        _updateAdvice(local);
         _failed = false;
       });
       final refreshed = await widget.load(widget.ftp, refreshRemote: true);
       if (!mounted || revision != _revision) return;
-      setState(() => _data = refreshed);
+      setState(() => _updateAdvice(refreshed));
     } catch (_) {
       if (mounted && revision == _revision && _data == null)
         setState(() => _failed = true);
@@ -200,6 +214,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     setState(() {
       _goal = goal;
       _alternativeContent = null;
+      if (_data != null) _updateAdvice(_data!);
     });
     try {
       await widget.saveGoal(goal);
@@ -242,16 +257,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
         data != null &&
         (data.needsReconnect ||
             (data.account != 'local' && !hasCurrentFitness));
-    final advice = data == null
-        ? null
-        : WorkoutCoach.recommend(
-            history: data.history,
-            candidates: data.candidates,
-            now: now,
-            goal: _goal ?? data.goal,
-            incomplete: data.incomplete,
-            wellness: data.wellness,
-          );
+    final advice = _advice;
     final suggestions = <CoachCandidate>[
       if (advice?.candidate != null) advice!.candidate!,
       ...?advice?.alternatives,

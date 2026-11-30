@@ -238,8 +238,11 @@ The widget test can also write previews into `build/` with
 
 ### Workout suggestions
 
-The regular workout lobby recommends a session from the built-in, saved, and
-connected Intervals.icu workout libraries. Riders choose Stay consistent, Build
+The regular workout lobby prescribes a session and searches the built-in, saved,
+and connected Intervals.icu libraries for a varied workout within 10% of its
+target TSS. When the library lacks a match, the coach builds a ride with a
+warm-up, a structured main set, and a cooldown. Easy days use gentle changes
+in power. Riders choose Stay consistent, Build
 endurance, Improve performance, or Ease back in. The card explains the suggestion
 in plain language and can recommend a rest day. It shows Intervals.icu Fitness,
 Fatigue and Form with a recent-history chart when multiple days are available;
@@ -281,7 +284,9 @@ FTP for local rides. Ride count or consecutive riding days alone never trigger
 rest: short recovery spins and long demanding rides contribute different loads.
 Missing per-ride load stays unknown. Without a current Intervals.icu load model,
 sparse or incomplete history produces gentle suggestions.
-Uploaded local rides are deduplicated against Intervals.icu history.
+Uploaded local rides are deduplicated against Intervals.icu history. The coach
+can recognize hard efforts in the local FIT power record even when long
+recoveries bring down the ride's average intensity.
 
 With Intervals.icu wellness access, today's Fitness (CTL), Fatigue (ATL), and
 Form (CTL minus ATL) take precedence over the fallback weekly-load cap.
@@ -297,8 +302,8 @@ Intervals.icu's customizable chart zones. Recent hard rides and recovery checks
 still apply. Missing or stale readings are not treated as good
 recovery, and readiness/sleep scores with provider-dependent scales are not used.
 
-Local/cache results appear first. FIT parsing and workout scoring run off the UI
-isolate, with cached file summaries. Activity, wellness, and library requests run
+Local/cache results appear first. FIT parsing and library load estimates run off
+the UI isolate, with cached file summaries. Activity, wellness, and library requests run
 concurrently in the background with seven-second timeouts and a ten-minute retry
 cooldown; library refreshes are limited to once an hour. Recovery snapshots expire
 after 15 minutes and only today's measurements affect the suggestion. Existing
@@ -307,9 +312,8 @@ The existing `ACTIVITY:WRITE` permission also grants activity read access; it
 must not be requested alongside `ACTIVITY:READ`. Neither wellness nor activities
 are modified by the coach.
 
-Run coach checks with `flutter test test/workout_coach_test.dart
-test/workout_coach_recovery_test.dart test/workout_coach_repository_test.dart
-test/workout_coach_card_test.dart`.
+For the prescription and workout matching rules, see the
+[workout recommendation decision tree](docs/workout-recommendation-decision-tree.md).
 
 ### Building from source
 
