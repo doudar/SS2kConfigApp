@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../../services/rider_profiles.dart';
 import 'arcade_rider_appearance.dart';
 
 /// User choices survive workout resets, screen navigation and app restarts.
@@ -28,9 +28,10 @@ class ArcadePreferences {
 
   static Future<ArcadePreferences> load() async {
     // Navigating away and back immediately must see the latest toggle.
+    final owner = RiderPreferences.open();
     await _pendingSave;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await owner;
       return ArcadePreferences(
         arcadeMode: prefs.getBool(_modeKey) ?? false,
         musicEnabled: prefs.getBool(_musicKey) ?? false,
@@ -47,7 +48,7 @@ class ArcadePreferences {
   static Future<void> saveMode(bool enabled) => _save(_modeKey, enabled);
   static Future<void> saveMusic(bool enabled) => _save(_musicKey, enabled);
   static Future<void> saveEffects(bool enabled) => _save(_effectsKey, enabled);
-  static int? _loadStory(SharedPreferences prefs) {
+  static int? _loadStory(RiderPreferences prefs) {
     final value = prefs.get(_storyKey);
     return value is int && value >= 0 && value < 6 ? value : null;
   }
@@ -57,7 +58,7 @@ class ArcadePreferences {
   static Future<void> saveRider(ArcadeRiderAppearance rider) =>
       _save(_riderKey, jsonEncode(rider.toJson()));
 
-  static ArcadeRiderAppearance _loadRider(SharedPreferences prefs) {
+  static ArcadeRiderAppearance _loadRider(RiderPreferences prefs) {
     try {
       final saved = prefs.getString(_riderKey);
       return ArcadeRiderAppearance.fromJson(
@@ -71,9 +72,10 @@ class ArcadePreferences {
 
   static Future<void> _save(String key, Object value) {
     // Serialize rapid toggles so an older disk write cannot win the race.
+    final owner = RiderPreferences.open();
     _pendingSave = _pendingSave.then((_) async {
       try {
-        final prefs = await SharedPreferences.getInstance();
+        final prefs = await owner;
         final saved = value is bool
             ? await prefs.setBool(key, value)
             : value is int

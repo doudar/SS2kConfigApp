@@ -64,6 +64,7 @@ void main() {
         fixtures.candidate('An easy workout with a long name C', .6, 2000),
       ];
       WorkoutLobbyChoice? loaded;
+      WorkoutLobbyChoice? suggested;
       var loads = 0;
       Widget app(double ftp) => MaterialApp(
         home: MediaQuery(
@@ -73,13 +74,20 @@ void main() {
               child: WorkoutCoachCard(
                 ftp: ftp,
                 isConnected: () async => false,
+                onDefaultChanged: (choice) => suggested = choice,
                 onSelect: (choice) {
                   loaded = choice;
                   loads++;
                 },
                 onBrowse: () {},
-                load: (_, {bool refreshRemote = false}) async =>
-                    CoachData(history: [], candidates: choices),
+                load: (_, {bool refreshRemote = false}) async => CoachData(
+                  history: [],
+                  candidates: choices,
+                  configuration: const CoachConfiguration(
+                    preferredDailyMinutes: null,
+                    weekdayMinutes: {},
+                  ),
+                ),
               ),
             ),
           ),
@@ -100,6 +108,7 @@ void main() {
         await tester.pumpAndSettle();
         seen.add(displayed());
         expect(loads, 0);
+        expect(suggested?.name, displayed());
       }
       expect(seen.length, 3);
       expect(displayed(), original);
@@ -116,7 +125,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Replacement'), findsOneWidget);
       expect(find.text(switched), findsNothing);
-      expect(tester.widget<IconButton>(switcher).onPressed, isNull);
+      expect(tester.widget<IconButton>(switcher).onPressed, isNotNull);
+      await tester.ensureVisible(switcher);
+      await tester.tap(switcher);
+      await tester.pumpAndSettle();
+      expect(find.text('Replacement'), findsNothing);
+      expect(find.textContaining('COACH GENERATED'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/utils/workout/coach_power_profile.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
 
@@ -28,14 +29,46 @@ void main() {
   });
 
   test(
+    'an empty profile opens Balanced and an existing legacy goal survives',
+    () async {
+      final fresh = await WorkoutCoachRepository.load(200);
+      expect(fresh.configuration.preset, CoachPreset.balanced);
+      expect(fresh.configuration.editorMode, CoachEditorMode.basic);
+      await WorkoutCoachRepository.saveGoal(CoachGoal.consistent);
+      final migrated = await WorkoutCoachRepository.load(200);
+      expect(migrated.configuration.preset, CoachPreset.maintain);
+    },
+  );
+
+  test(
     'page data loads offline, remote calls are cached and scoped to the account',
     () async {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('intervals_access_token', 'test-token');
       await prefs.setString('intervals_athlete_id', 'athlete-one');
+      await prefs.setString('intervals_scope', 'ACTIVITY:WRITE,WELLNESS:READ');
       var requests = 0;
       WorkoutCoachRepository.createClient = () => MockClient((request) async {
         requests++;
+        if (request.url.path.endsWith('power-curves.json')) {
+          expect(request.method, 'GET');
+          expect(request.url.queryParameters['type'], 'Ride');
+          expect(request.url.queryParameters['curves'], '90d');
+          return http.Response(
+            jsonEncode({
+              'list': [
+                {
+                  'secs': [5, 10, 60, 300, 1200],
+                  'watts': [790, 680, 420, 310, 250],
+                  'powerModels': [
+                    {'type': 'MS_2P', 'criticalPower': 242, 'wPrime': 18500},
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        }
         if (request.url.path.endsWith('wellness')) {
           return http.Response(
             jsonEncode([
@@ -101,7 +134,19 @@ void main() {
         200,
         refreshRemote: true,
       );
-      expect(requests, 3);
+      expect(requests, 4);
+      expect(remote.powerProfile!.criticalPower, 242);
+      expect(remote.powerProfile!.wPrimeJoules, 18500);
+      expect(remote.powerProfile!.bestWatts, {
+        5: 790,
+        60: 420,
+        300: 310,
+        1200: 250,
+      });
+      expect(
+        (await WorkoutCoachRepository.load(200)).powerProfile!.criticalPower,
+        242,
+      );
       expect(remote.wellness!.single.form, -10);
       expect(remote.history.single.tss, 50);
       expect(
@@ -109,17 +154,18 @@ void main() {
         isTrue,
       );
       await WorkoutCoachRepository.load(200, refreshRemote: true);
-      expect(requests, 3);
+      expect(requests, 4);
       await WorkoutCoachRepository.invalidateRemoteAttempt();
       await WorkoutCoachRepository.load(200, refreshRemote: true);
       // Explicit reconnect retries activity/wellness immediately; library stays cached.
-      expect(requests, 5);
+      expect(requests, 6);
       await WorkoutCoachRepository.saveGoal(CoachGoal.performance);
       expect(
         (await WorkoutCoachRepository.load(200)).goal,
         CoachGoal.performance,
       );
       await prefs.setString('intervals_athlete_id', 'athlete-two');
+      expect((await WorkoutCoachRepository.load(200)).powerProfile, isNull);
       expect((await WorkoutCoachRepository.load(200)).history, isEmpty);
       expect((await WorkoutCoachRepository.load(200)).wellness, isEmpty);
       await prefs.remove('intervals_access_token');
@@ -133,7 +179,7 @@ void main() {
         disconnected.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
         isFalse,
       );
-      expect(requests, 5);
+      expect(requests, 6);
     },
   );
 
@@ -143,9 +189,11 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('intervals_access_token', 'test-token');
       await prefs.setString('intervals_athlete_id', 'legacy-athlete');
+      await prefs.setString('intervals_scope', 'WELLNESS:READ');
       var requests = 0;
       WorkoutCoachRepository.createClient = () => MockClient((request) async {
         requests++;
+        expect(request.url.path, isNot(endsWith('power-curves.json')));
         return http.Response(
           request.url.path.endsWith('activities') ? '{}' : '[]',
           request.url.path.endsWith('activities') ? 403 : 200,
@@ -157,6 +205,88 @@ void main() {
       expect(data.candidates, isNotEmpty);
       await WorkoutCoachRepository.load(200, refreshRemote: true);
       expect(requests, 3);
+    },
+  );
+
+  test(
+    'power snapshots keep only observed durations and the requested model',
+    () {
+      final now = DateTime.now();
+      final profile = CoachPowerProfile.fromResponse({
+        'list': [
+          {
+            'secs': [3, 5, 59, 300],
+            'values': [700, 650, 390, 0],
+            'powerModels': [
+              {'type': 'FFT_CURVES', 'criticalPower': 299},
+            ],
+          },
+        ],
+      }, now)!;
+      expect(profile.bestWatts, {5: 650});
+      expect(profile.criticalPower, isNull);
+      expect(CoachPowerProfile.fromResponse({'list': []}, now), isNull);
+      expect(
+        () => CoachPowerProfile.fromResponse({
+          'list': [
+            {
+              'secs': [60, 300],
+              'watts': [490],
+            },
+          ],
+        }, now),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'offline profile keeps its sync date, expires, and clears on denied access',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('intervals_access_token', 'test-token');
+      await prefs.setString('intervals_athlete_id', 'profile-athlete');
+      await prefs.setString('intervals_scope', 'ACTIVITY:READ');
+      const key = 'workout_coach_remote_profile-athlete';
+      final saved = DateTime.now().subtract(const Duration(days: 3));
+      Future<void> seed(DateTime date) => prefs.setString(
+        key,
+        jsonEncode({
+          'powerProfile': {
+            'cp': 251,
+            'bestWatts': {'60': 411},
+          },
+          'powerProfileAt': date.toIso8601String(),
+        }),
+      );
+      await seed(saved);
+      var responseCode = 503;
+      WorkoutCoachRepository.createClient = () => MockClient(
+        (request) async => request.url.path.endsWith('power-curves.json')
+            ? http.Response('{}', responseCode)
+            : http.Response('[]', 200),
+      );
+      final offline = await WorkoutCoachRepository.load(
+        200,
+        refreshRemote: true,
+      );
+      expect(offline.powerProfile!.syncedAt, saved);
+      expect(offline.powerProfile!.bestWatts, {60: 411});
+      await seed(DateTime.now().subtract(const Duration(days: 31)));
+      expect((await WorkoutCoachRepository.load(200)).powerProfile, isNull);
+      await seed(saved);
+      responseCode = 403;
+      expect(
+        (await WorkoutCoachRepository.load(
+          200,
+          refreshRemote: true,
+        )).powerProfile,
+        isNull,
+      );
+      expect(
+        jsonDecode(prefs.getString(key)!),
+        isNot(contains('powerProfile')),
+      );
     },
   );
 

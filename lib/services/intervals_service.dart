@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform, HttpServer, InternetAddress, ContentType, HttpRequest;
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'rider_profiles.dart';
 import 'package:flutter/material.dart';
 import '../widgets/workout_dialog.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -28,8 +28,8 @@ class IntervalsService {
   static const String _scopeKey = 'intervals_scope';
 
   // Get stored tokens
-  static Future<Map<String, String?>> getStoredTokens() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<Map<String, String?>> getStoredTokens({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     return {
       'accessToken': prefs.getString(_accessTokenKey),
       'refreshToken': prefs.getString(_refreshTokenKey),
@@ -41,7 +41,9 @@ class IntervalsService {
   }
 
   // Store tokens
-  static Future<void> _storeTokens({
+  static Future<bool> _storeTokens({
+    required String riderId,
+    required String state,
     required String accessToken,
     String? refreshToken,
     String? expiresAt,
@@ -49,41 +51,41 @@ class IntervalsService {
     String? tokenType,
     String? scope,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_accessTokenKey, accessToken);
-    if (refreshToken != null) {
-      await prefs.setString(_refreshTokenKey, refreshToken);
-    }
-    if (expiresAt != null) {
-      await prefs.setString(_expiresAtKey, expiresAt);
-    }
-    if (athleteId != null) {
-      await prefs.setString(_athleteIdKey, athleteId);
-    }
-    if (tokenType != null) {
-      await prefs.setString(_tokenTypeKey, tokenType);
-    }
-    if (scope != null) {
-      await prefs.setString(_scopeKey, scope);
-    }
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    if (!RiderProfiles.finishAuthorization('intervals', riderId, state)) return false;
+    final saved = await Future.wait([
+      prefs.setString(_accessTokenKey, accessToken),
+      for (final (key, value) in [
+        (_refreshTokenKey, refreshToken),
+        (_expiresAtKey, expiresAt),
+        (_athleteIdKey, athleteId),
+        (_tokenTypeKey, tokenType),
+        (_scopeKey, scope),
+      ])
+        if (value == null) prefs.remove(key) else prefs.setString(key, value),
+    ]);
     connectionChanges.value++;
+    return saved.every((ok) => ok);
   }
 
   // Clear stored tokens
-  static Future<void> clearTokens() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_accessTokenKey);
-    await prefs.remove(_refreshTokenKey);
-    await prefs.remove(_expiresAtKey);
-    await prefs.remove(_athleteIdKey);
-    await prefs.remove(_tokenTypeKey);
-    await prefs.remove(_scopeKey);
+  static Future<void> clearTokens({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    await Future.wait([
+      RiderProfiles.cancelAuthorization('intervals', prefs),
+      prefs.remove(_accessTokenKey),
+      prefs.remove(_refreshTokenKey),
+      prefs.remove(_expiresAtKey),
+      prefs.remove(_athleteIdKey),
+      prefs.remove(_tokenTypeKey),
+      prefs.remove(_scopeKey),
+    ]);
     connectionChanges.value++;
   }
 
   // Check if user is authenticated
-  static Future<bool> isAuthenticated() async {
-    final tokens = await getStoredTokens();
+  static Future<bool> isAuthenticated({String? riderId}) async {
+    final tokens = await getStoredTokens(riderId: riderId);
     if (tokens['accessToken'] == null) return false;
     // Intervals.icu tokens typically do not include refresh or expiry in this flow.
     // If present in future, we can refresh; for now, presence of access token is enough.
@@ -92,6 +94,8 @@ class IntervalsService {
 
   // Start OAuth flow
   static Future<void> authenticate(BuildContext context) async {
+    final riderId = await RiderProfiles.activeId();
+    if (!context.mounted) return;
     // Show instructions dialog
     await showDialog(
       context: context,
@@ -111,7 +115,10 @@ class IntervalsService {
       ),
     );
 
+    if (riderId != await RiderProfiles.activeId() || !context.mounted) return;
+    final state = await RiderProfiles.beginAuthorization('intervals', riderId);
     void showSnack(String msg) {
+      if (!context.mounted) return;
       final scaffold = ScaffoldMessenger.maybeOf(context);
       scaffold?.showSnackBar(
         SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
@@ -123,7 +130,7 @@ class IntervalsService {
         if (!await canLaunchUrl(uri)) return false;
         return await launchUrl(uri, mode: LaunchMode.externalApplication);
       } catch (e) {
-        debugPrint('[IntervalsAuth] launch failed for $uri: $e');
+        debugPrint('[IntervalsAuth] launch failed for ${uri.host}: $e');
         return false;
       }
     }
@@ -136,10 +143,9 @@ class IntervalsService {
         'client_id': Environment.intervalsClientId,
         'redirect_uri': redirectUri,
         'response_type': 'code',
+        'state': state,
         'scope': _oauthScopes,
       });
-
-      debugPrint('Launching Intervals.icu OAuth URL (desktop): $authUrl');
 
       HttpServer? server;
       try {
@@ -175,7 +181,11 @@ class IntervalsService {
         return;
       }
 
-      final success = await handleAuthCallback(code);
+      final success = await handleAuthCallback(
+        code,
+        state: request.uri.queryParameters['state'],
+        redirectUri: redirectUri,
+      );
       showSnack(success ? 'Intervals.icu connected' : 'Failed to connect to Intervals.icu');
       return;
     }
@@ -185,10 +195,9 @@ class IntervalsService {
       'client_id': Environment.intervalsClientId,
       'redirect_uri': _redirectUri,
       'response_type': 'code',
+      'state': state,
       'scope': _oauthScopes,
     });
-
-    debugPrint('Launching Intervals.icu OAuth URL (mobile): $authUrl');
 
     await launchUrlString(
       authUrl.toString(),
@@ -197,7 +206,13 @@ class IntervalsService {
   }
 
   // Handle OAuth callback
-  static Future<bool> handleAuthCallback(String code) async {
+  static Future<bool> handleAuthCallback(
+    String code, {
+    String? state,
+    String redirectUri = _redirectUri,
+  }) async {
+    final riderId = await RiderProfiles.takeAuthorization('intervals', state);
+    if (riderId == null) return false;
     try {
       final response = await http.post(
         Uri.parse(_tokenUrl),
@@ -210,7 +225,7 @@ class IntervalsService {
           'client_secret': Environment.intervalsClientSecret,
           'code': code,
           'grant_type': 'authorization_code',
-          'redirect_uri': _redirectUri,
+          'redirect_uri': redirectUri,
         },
       );
 
@@ -218,7 +233,9 @@ class IntervalsService {
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        await _storeTokens(
+        return await _storeTokens(
+          riderId: riderId,
+          state: state!,
           accessToken: data['access_token'],
           refreshToken: data['refresh_token'],
           expiresAt: data['expires_at']?.toString(),
@@ -226,7 +243,6 @@ class IntervalsService {
           tokenType: data['token_type']?.toString(),
           scope: data['scope']?.toString(),
         );
-        return true;
       }
       return false;
     } catch (e) {
@@ -244,108 +260,55 @@ class IntervalsService {
     return sport == null || sport.isEmpty || sport.contains('ride') || sport == 'bike' || sport == 'cycling';
   }
 
-  static Future<Map<String, dynamic>?> getTodaysWorkout() async {
-    if (!await isAuthenticated()) return null;
+  static Future<Map<String, dynamic>?> getTodaysWorkout({String? riderId}) async =>
+      (await getTodaysWorkouts(riderId: riderId)).firstOrNull;
 
+  static Future<List<Map<String, dynamic>>> getTodaysWorkouts({String? riderId}) async {
     try {
-      final tokens = await getStoredTokens();
-      final accessToken = tokens['accessToken'];
-      final athleteId = tokens['athleteId'];
-      
-      if (athleteId == null) return null;
-
-  final today = DateTime.now();
-  // Intervals API expects an integer date in the path (yyyymmdd), not a hyphenated string
-  final datePath = '${today.year}${today.month.toString().padLeft(2, '0')}${today.day.toString().padLeft(2, '0')}';
-
-  // Try with the athleteId as returned first (stay on this athlete only)
-  final primaryUrl = Uri.parse('$_baseUrl/athlete/$athleteId/events/$datePath');
-      debugPrint("Fetching today's workout: $primaryUrl");
-
-      var response = await http.get(
-        primaryUrl,
-        headers: {
-          'Authorization': 'Bearer $accessToken',
-          'Accept': 'application/json',
-          'Content-Type': 'application/json',
-        },
-      );
-
-      debugPrint('Get today\'s workout response status: ${response.statusCode}');
-      if (response.statusCode != 200) {
-        debugPrint("Today's workout error body: ${response.body}");
+      final tokens = await getStoredTokens(riderId: riderId);
+      final token = tokens['accessToken'], athlete = tokens['athleteId'];
+      if (token == null || athlete == null || athlete == '0') return [];
+      final scope = tokens['scope'];
+      if (scope != null && scope.trim().isNotEmpty &&
+          !scope.split(RegExp(r'[,\s]+')).any((s) => s == 'CALENDAR:READ' || s == 'CALENDAR:WRITE')) return [];
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final base = '$_baseUrl/athlete/$athlete/events';
+      final headers = {'Authorization': 'Bearer $token', 'Accept': 'application/json'};
+      for (final url in [
+        Uri.parse(base).replace(queryParameters: {'oldest': today, 'newest': today, 'category': 'WORKOUT'}),
+        Uri.parse('$base/${today.replaceAll('-', '')}'),
+      ]) {
+        final response = await http.get(url, headers: headers);
+        if (response.statusCode == 401 || response.statusCode == 403) return [];
+        if (response.statusCode != 200) continue;
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        final events = decoded is Map ? decoded['events'] : decoded;
+        if (events is! List) continue;
+        final rides = events.whereType<Map<String, dynamic>>().where((event) {
+          final date = event['start_date_local']?.toString();
+          return (date == null || date.startsWith(today)) && isRideWorkoutEvent(event);
+        }).toList();
+        if (rides.isNotEmpty) return rides;
       }
-
-      // Do NOT change athlete id to avoid 403 with mismatched tokens.
-
-      if (response.statusCode == 200) {
-        final decoded = json.decode(response.body);
-        if (decoded is List) {
-          final events = decoded;
-          for (final event in events) {
-            // Consider both 'WORKOUT' and presence of workout fields
-            final hasWorkout = isRideWorkoutEvent(event);
-            if (hasWorkout) {
-              return event;
-            }
-          }
-        } else if (decoded is Map<String, dynamic>) {
-          // Some APIs may return an object; if so, try to read an 'events' list
-          final events = decoded['events'];
-          if (events is List) {
-            for (final event in events) {
-              final hasWorkout = isRideWorkoutEvent(event);
-              if (hasWorkout) {
-                return event;
-              }
-            }
-          }
-        }
-      }
-
-      // If still not successful or no matching workout found, try the range endpoint with SAME athlete id
-      if (response.statusCode == 404 || response.statusCode >= 400 || response.statusCode == 200) {
-        final from = datePath;
-        final to = datePath;
-        final rangeUrl = Uri.parse('$_baseUrl/athlete/$athleteId/events?from=$from&to=$to');
-        debugPrint("Trying range events endpoint: $rangeUrl");
-        final rangeRes = await http.get(
-          rangeUrl,
-          headers: {
-            'Authorization': 'Bearer $accessToken',
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-          },
-        );
-        debugPrint('Range events status: ${rangeRes.statusCode}');
-        if (rangeRes.statusCode == 200) {
-          final decoded = json.decode(rangeRes.body);
-          if (decoded is List) {
-            for (final event in decoded) {
-              final hasWorkout = isRideWorkoutEvent(event);
-              if (hasWorkout) {
-                return event;
-              }
-            }
-          }
-        } else {
-          debugPrint('Range events error body: ${rangeRes.body}');
-        }
-      }
-
-      return null;
-    } catch (e) {
-      debugPrint('Error getting today\'s workout from Intervals.icu: $e');
-      return null;
+    } catch (error) {
+      debugPrint('Could not read today’s Intervals.icu calendar: $error');
     }
+    return [];
   }
 
-  // Upload completed workout
-  static Future<bool> uploadWorkout(String filePath, String name, String description) async {
-    if (!await isAuthenticated()) return false;
+  static bool _hasUploadScope(Map<String, String?> tokens) {
+    final scope = tokens['scope'];
+    return tokens['accessToken'] != null && tokens['athleteId'] != null &&
+        (scope == null || scope.split(RegExp(r'[,\s]+')).contains('ACTIVITY:WRITE'));
+  }
 
+  static Future<bool> canUpload({String? riderId}) async => _hasUploadScope(await getStoredTokens(riderId: riderId));
+
+  // Upload completed workout
+  static Future<bool> uploadWorkout(String filePath, String name, String description, {String? riderId}) async {
     try {
-      final tokens = await getStoredTokens();
+      final tokens = await getStoredTokens(riderId: riderId);
+      if (!_hasUploadScope(tokens)) return false;
       final accessToken = tokens['accessToken'];
       final athleteId = tokens['athleteId'];
       
@@ -376,10 +339,9 @@ class IntervalsService {
 
   // Get workout library (for browsing workouts)
   static Future<List<Map<String, dynamic>>> getWorkoutLibrary() async {
-    if (!await isAuthenticated()) return [];
-
     try {
       final tokens = await getStoredTokens();
+      if (tokens['accessToken'] == null) return [];
       final accessToken = tokens['accessToken'];
       final athleteId = tokens['athleteId'];
       
@@ -420,10 +382,10 @@ class IntervalsService {
   /// folder returned by Intervals.icu already contains its children list which
   /// may include workouts (with `workout_doc` or `workout_file`) or nested
   /// folders. We keep the structure so the UI can drill down.
-  static Future<List<Map<String, dynamic>>> getWorkoutFolders() async {
-    if (!await isAuthenticated()) return [];
+  static Future<List<Map<String, dynamic>>> getWorkoutFolders({String? riderId}) async {
     try {
-      final tokens = await getStoredTokens();
+      final tokens = await getStoredTokens(riderId: riderId);
+      if (tokens['accessToken'] == null) return [];
       final accessToken = tokens['accessToken'];
       final athleteId = tokens['athleteId'];
       if (athleteId == null) return [];
@@ -463,9 +425,9 @@ class IntervalsService {
     required int eventId,
     String ext = 'zwo',
   }) async {
-    if (!await isAuthenticated()) return null;
     try {
       final tokens = await getStoredTokens();
+      if (tokens['accessToken'] == null) return null;
       final accessToken = tokens['accessToken'];
       final athleteId = tokens['athleteId'];
       if (athleteId == null) return null;
@@ -502,9 +464,9 @@ class IntervalsService {
     DateTime? from,
     DateTime? to,
   }) async {
-    if (!await isAuthenticated()) return [];
     try {
       final tokens = await getStoredTokens();
+      if (tokens['accessToken'] == null) return [];
       final accessToken = tokens['accessToken'];
       final athleteId = tokens['athleteId'];
       if (athleteId == null) return [];

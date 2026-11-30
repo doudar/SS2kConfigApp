@@ -24,6 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'services/strava_service.dart';
+import 'services/rider_profiles.dart';
 import 'services/intervals_service.dart';
 import 'screens/scan_screen.dart';
 import 'screens/workout_screen.dart';
@@ -369,6 +370,7 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
     if (uri.scheme != 'smartspin2k') return;
     final isStrava = uri.host == 'redirect' || uri.host == 'localhost';
     if (!isStrava && uri.host != 'intervals_redirect') return;
+    final household = RiderProfiles.changes.value;
     final provider = isStrava ? 'Strava' : 'Intervals.icu';
     final error = uri.queryParameters['error'];
     final code = uri.queryParameters['code'];
@@ -378,15 +380,22 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
       message = '$provider authentication error: $error';
     } else if (code != null && code.isNotEmpty) {
       success = isStrava
-          ? await StravaService.handleAuthCallback(code)
-          : await IntervalsService.handleAuthCallback(code);
+          ? await StravaService.handleAuthCallback(
+              code,
+              state: uri.queryParameters['state'],
+              scope: uri.queryParameters['scope'],
+            )
+          : await IntervalsService.handleAuthCallback(
+              code,
+              state: uri.queryParameters['state'],
+            );
       message = success
           ? 'Successfully connected to $provider'
           : 'Failed to connect to $provider';
     } else {
       return;
     }
-    if (!mounted) return;
+    if (!mounted || household != RiderProfiles.changes.value) return;
     _scaffoldKey.currentState?.showSnackBar(
       SnackBar(
         content: Text(message),

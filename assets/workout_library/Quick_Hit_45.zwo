@@ -2,7 +2,7 @@
 <workout_file>
   <author>Spark Cycling</author>
   <name>Quick Hit 45</name>
-  <description>High-intensity 45-minute workout</description>
+  <description>Start with three 4-minute sweet spot efforts. After an easy spin, ride four 90-second efforts above threshold with 90 seconds easy between them.</description>
   <sportType>bike</sportType>
   <tags>
   </tags>
@@ -18,7 +18,7 @@
       <textevent timeoffset="0" message="VO2 max time!"/>
     </IntervalsT>
     <Cooldown Duration="300" PowerLow="0.6" PowerHigh="0.4">
-      <textevent timeoffset="0" message="Perfect! 45 minutes of quality - sweet spot AND VO2 - maximum efficiency!"/>
+      <textevent timeoffset="0" message="Ease into the cooldown. Let your breathing settle as the resistance falls."/>
     </Cooldown>
   </workout>
 </workout_file>

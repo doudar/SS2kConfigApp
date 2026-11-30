@@ -2,8 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../services/intervals_service.dart';
+import '../../services/rider_profiles.dart';
 import '../../services/intervals_workout_converter.dart';
 import 'workout_coach.dart';
+import 'coach_configuration_dialog.dart';
+import 'workout_coach_week.dart';
+import 'workout_coach_week_calendar.dart';
+import 'workout_coach_week_forecast.dart';
 import 'workout_coach_repository.dart';
 import 'workout_lobby_choice.dart';
 import 'workout_painter.dart';
@@ -16,20 +21,26 @@ class WorkoutCoachCard extends StatefulWidget {
     required this.ftp,
     required this.onSelect,
     required this.onBrowse,
+    this.onDefaultChanged,
+    this.builder,
     this.load = WorkoutCoachRepository.load,
-    this.saveGoal = WorkoutCoachRepository.saveGoal,
+    this.saveConfiguration = WorkoutCoachRepository.saveConfiguration,
     this.reconnect = IntervalsService.authenticate,
     this.isConnected = IntervalsService.isAuthenticated,
-    this.loadToday = IntervalsService.getTodaysWorkout,
+    this.loadToday,
+    this.loadTodaysWorkouts = IntervalsService.getTodaysWorkouts,
   });
   final double ftp;
   final ValueChanged<WorkoutLobbyChoice> onSelect;
   final VoidCallback onBrowse;
+  final ValueChanged<WorkoutLobbyChoice?>? onDefaultChanged;
+  final Widget Function(BuildContext, Widget card)? builder;
   final Future<CoachData> Function(double, {bool refreshRemote}) load;
-  final Future<void> Function(CoachGoal) saveGoal;
+  final Future<void> Function(CoachConfiguration) saveConfiguration;
   final Future<void> Function(BuildContext) reconnect;
   final Future<bool> Function() isConnected;
-  final Future<Map<String, dynamic>?> Function() loadToday;
+  final Future<Map<String, dynamic>?> Function()? loadToday;
+  final Future<List<Map<String, dynamic>>> Function() loadTodaysWorkouts;
   @override
   State<WorkoutCoachCard> createState() => _WorkoutCoachCardState();
 }
@@ -38,16 +49,65 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     with WidgetsBindingObserver {
   CoachData? _data;
   CoachAdvice? _advice;
-  WorkoutLobbyChoice? _todayChoice;
+  List<WorkoutLobbyChoice> _todayChoices = const [];
+  List<int> _todayDurations = const [];
+  List<CoachRide> _history = const [];
   int _todayRevision = 0;
-  CoachGoal? _goal;
+  CoachConfiguration? _configuration;
   String? _alternativeContent;
   bool _failed = false;
   bool _refreshing = true, _reconnecting = false;
   bool? _connected;
   bool _refreshingIntervals = false;
+  bool _configuring = false;
   int _revision = 0;
   Timer? _dayTimer;
+  DateTime? _calendarDay, _adviceDay;
+  (DateTime, String?)? _reportedDefault;
+  final _viewRevision = ValueNotifier(0);
+  bool _updateQueued = false;
+
+  CoachCandidate? get _candidate {
+    final advice = _advice;
+    if (_alternativeContent != null && advice != null) {
+      for (final candidate in advice.alternatives) {
+        if (candidate.choice.content == _alternativeContent) return candidate;
+      }
+    }
+    return advice?.candidate;
+  }
+
+  WorkoutLobbyChoice? get _choice =>
+      _todayChoices.firstOrNull ??
+      (_advice?.rest == true ? null : _candidate?.choice);
+
+  // A coach dialog may be on a separate route from the lobby. Notify both
+  // from the same resolved state, including when the card itself is hidden.
+  void _update(VoidCallback change) {
+    change();
+    if (_updateQueued) return;
+    _updateQueued = true;
+    scheduleMicrotask(() {
+      _updateQueued = false;
+      if (!mounted) return;
+      _viewRevision.value++;
+      _reportDefault();
+    });
+  }
+
+  void _reportDefault() {
+    final callback = widget.onDefaultChanged;
+    if (callback == null) return;
+    final day = DateUtils.dateOnly(DateTime.now());
+    if (_calendarDay != day || (_todayChoices.isEmpty && _adviceDay != day))
+      return;
+    final choice = _choice;
+    final selection = (day, choice?.content);
+    if (_reportedDefault == selection) return;
+    _reportedDefault = selection;
+    callback(choice);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -60,8 +120,11 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
   }
 
   Future<void> _accountChanged() async {
+    ++_revision;
     unawaited(_refreshToday());
-    setState(() {
+    _update(() {
+      _adviceDay = null;
+      _failed = false;
       _data = null;
       _advice = null;
       _alternativeContent = null;
@@ -87,41 +150,73 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
 
   Future<void> _refreshToday() async {
     final revision = ++_todayRevision;
+    final date = DateUtils.dateOnly(DateTime.now());
     // Never leave a previous date/account's plan actionable during a refresh.
-    setState(() => _todayChoice = null);
+    _update(() {
+      _calendarDay = null;
+      _todayChoices = const [];
+      _todayDurations = const [];
+    });
     try {
       final connected = await widget.isConnected();
       if (!mounted || revision != _todayRevision) return;
-      setState(() => _connected = connected);
+      _update(() => _connected = connected);
       if (!connected) return;
-      final event = await widget.loadToday().timeout(
-        const Duration(seconds: 15),
-      );
-      if (!mounted || revision != _todayRevision || event == null) return;
-      final content = IntervalsWorkoutConverter.convertEventToZwo(event);
-      if (content == null) return;
-      final choice = WorkoutLobbyChoice(
-        content: content,
-        source: 'TODAY · INTERVALS.ICU',
-      );
-      if (choice.workout.segments.isEmpty) return;
-      setState(() => _todayChoice = choice);
+      final single = widget.loadToday;
+      final pending = single == null
+          ? widget.loadTodaysWorkouts()
+          : single().then((event) => [if (event != null) event]);
+      final events = await pending.timeout(const Duration(seconds: 15));
+      if (!mounted || revision != _todayRevision) return;
+      final choices = <WorkoutLobbyChoice>[], durations = <int>[];
+      for (final event in events) {
+        try {
+          final content = IntervalsWorkoutConverter.convertEventToZwo(event);
+          if (content == null) continue;
+          final choice = WorkoutLobbyChoice(
+            content: content,
+            source: 'TODAY · INTERVALS.ICU',
+          );
+          if (choice.workout.segments.isEmpty) continue;
+          choices.add(choice);
+          durations.add(
+            choice.workout.segments.fold<int>(
+              0,
+              (s, step) => s + math.max(0, step.duration),
+            ),
+          );
+        } catch (_) {
+          // One malformed calendar workout need not hide another scheduled ride.
+        }
+      }
+      _update(() {
+        _todayChoices = choices;
+        _todayDurations = durations;
+      });
     } catch (_) {
       // Keep the local recommendation usable if today's plan is unavailable.
       if (mounted && revision == _todayRevision && _connected == null) {
-        setState(() => _connected = false);
+        _update(() => _connected = false);
       }
+    } finally {
+      if (mounted && revision == _todayRevision)
+        _update(() => _calendarDay = date);
     }
   }
 
   void _updateAdvice(CoachData data) {
+    final now = DateTime.now();
+    _adviceDay = DateUtils.dateOnly(now);
     _data = data;
-    _goal ??= data.goal;
+    _history = WorkoutCoach.mergeRides(data.history);
+    _configuration ??= data.configuration;
     _advice = WorkoutCoach.recommend(
       history: data.history,
       candidates: data.candidates,
-      now: DateTime.now(),
-      goal: _goal!,
+      now: now,
+      configuration: _configuration!,
+      ftp: widget.ftp.round(),
+      powerProfile: data.powerProfile,
       incomplete: data.incomplete,
       wellness: data.wellness,
     );
@@ -129,24 +224,32 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
 
   Future<void> _refresh() async {
     final revision = ++_revision;
-    if (mounted) setState(() => _refreshing = true);
+    if (mounted) _update(() => _refreshing = true);
     try {
       // The first result uses local files and cached data. Network refresh is
       // separate, so it cannot hold up the card or any workout controls.
       final local = await widget.load(widget.ftp, refreshRemote: false);
       if (!mounted || revision != _revision) return;
-      setState(() {
+      _update(() {
         _updateAdvice(local);
         _failed = false;
       });
       final refreshed = await widget.load(widget.ftp, refreshRemote: true);
       if (!mounted || revision != _revision) return;
-      setState(() => _updateAdvice(refreshed));
+      _update(() => _updateAdvice(refreshed));
     } catch (_) {
-      if (mounted && revision == _revision && _data == null)
-        setState(() => _failed = true);
+      final today = DateUtils.dateOnly(DateTime.now());
+      if (mounted &&
+          revision == _revision &&
+          (_data == null || _adviceDay != today)) {
+        _update(() {
+          _adviceDay = today;
+          _advice = null;
+          _failed = true;
+        });
+      }
     } finally {
-      if (mounted && revision == _revision) setState(() => _refreshing = false);
+      if (mounted && revision == _revision) _update(() => _refreshing = false);
     }
   }
 
@@ -159,7 +262,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
 
   Future<void> _refreshIntervals() async {
     if (_refreshingIntervals || _reconnecting) return;
-    setState(() => _refreshingIntervals = true);
+    _update(() => _refreshingIntervals = true);
     try {
       await _reloadIntervals();
     } catch (_) {
@@ -171,13 +274,13 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
         );
       }
     } finally {
-      if (mounted) setState(() => _refreshingIntervals = false);
+      if (mounted) _update(() => _refreshingIntervals = false);
     }
   }
 
   Future<void> _reconnect() async {
     if (_reconnecting || _refreshingIntervals) return;
-    setState(() => _reconnecting = true);
+    _update(() => _reconnecting = true);
     try {
       await widget.reconnect(context);
       if (mounted) await _reloadIntervals();
@@ -191,7 +294,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
           ),
         );
     } finally {
-      if (mounted) setState(() => _reconnecting = false);
+      if (mounted) _update(() => _reconnecting = false);
     }
   }
 
@@ -199,6 +302,9 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
   void didUpdateWidget(covariant WorkoutCoachCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.ftp != widget.ftp) unawaited(_refresh());
+    if (oldWidget.onDefaultChanged == null && widget.onDefaultChanged != null) {
+      _update(() => _reportedDefault = null);
+    }
   }
 
   @override
@@ -210,20 +316,67 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     }
   }
 
-  Future<void> _setGoal(CoachGoal goal) async {
-    setState(() {
-      _goal = goal;
+  Future<void> _configure() async {
+    if (_configuring || _configuration == null) return;
+    _configuring = true;
+    final household = RiderProfiles.changes.value;
+    final account = IntervalsService.connectionChanges.value;
+    bool current() =>
+        mounted &&
+        household == RiderProfiles.changes.value &&
+        account == IntervalsService.connectionChanges.value;
+    final data = _data;
+    final now = DateTime.now();
+    final ftp = widget.ftp.round();
+    final todayCalendar = _todayChoices;
+    WeekCalendar calendar = {};
+    CoachConfiguration? config;
+    try {
+      if (data != null && data.account != 'local') {
+        try {
+          final rider = await RiderProfiles.activeId();
+          await for (final snapshot in readCoachWeekCalendar(
+            riderId: rider,
+            account: data.account,
+            now: now,
+            cachedOnly: true,
+          )) {
+            calendar = snapshot;
+          }
+        } catch (_) {
+          // The local coach preview also works without a readable calendar.
+        }
+      }
+      if (!current() || !mounted) return;
+      config = await showCoachConfigurationDialog(
+        context,
+        _configuration!,
+        estimateWeeklyTime: (draft) => coachWeeklyTimeEstimate(
+          draft,
+          data: data,
+          ftp: ftp,
+          now: now,
+          todayCalendar: todayCalendar,
+          calendar: calendar,
+        ),
+      );
+    } finally {
+      _configuring = false;
+    }
+    if (!current() || config == null) return;
+    _update(() {
+      _configuration = config;
       _alternativeContent = null;
       if (_data != null) _updateAdvice(_data!);
     });
     try {
-      await widget.saveGoal(goal);
+      await widget.saveConfiguration(config);
     } catch (_) {
       if (mounted)
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Your goal is set for this visit, but could not be saved.',
+              'Your coaching plan is active for this visit. Saving failed.',
             ),
           ),
         );
@@ -233,6 +386,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
   @override
   void dispose() {
     _dayTimer?.cancel();
+    _viewRevision.dispose();
     WidgetsBinding.instance.removeObserver(this);
     IntervalsService.connectionChanges.removeListener(_accountChanged);
     WorkoutCoachRepository.changes.removeListener(_refresh);
@@ -241,6 +395,14 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
 
   @override
   Widget build(BuildContext context) {
+    final card = ListenableBuilder(
+      listenable: _viewRevision,
+      builder: (context, _) => _buildCard(context),
+    );
+    return widget.builder?.call(context, card) ?? card;
+  }
+
+  Widget _buildCard(BuildContext context) {
     const accent = Color(0xff8abaff);
     const muted = Color(0xffb7c8dd);
     final data = _data;
@@ -262,18 +424,35 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
       if (advice?.candidate != null) advice!.candidate!,
       ...?advice?.alternatives,
     ];
-    // Revalidate the displayed option when history, fitness or the pool changes.
-    final candidate =
-        suggestions
-            .where((c) => c.choice.content == _alternativeContent)
-            .firstOrNull ??
-        advice?.candidate;
-    final planned = _todayChoice;
-    final choice = planned ?? (advice?.rest == true ? null : candidate?.choice);
-    final plannedSeconds = planned?.workout.segments.fold<int>(
-      0,
-      (sum, segment) => sum + math.max(0, segment.duration),
+    final candidate = _candidate;
+    final planned = _todayChoices.firstOrNull;
+    final choice = _choice;
+    final plannedSeconds = _todayDurations.firstOrNull;
+    final timeNote = planned == null
+        ? null
+        : _configuration?.calendarTimeNote(now, _history, _todayDurations);
+    final flexibleRest = _configuration?.prefersFlexibleRestOn(now) == true;
+    final usingMondayTime =
+        flexibleRest && planned == null && candidate != null;
+    final remainingSeconds = _configuration?.remainingPreferredSeconds(
+      now,
+      _history,
+      useDailyPreference: usingMondayTime,
     );
+    final summary = [
+      if (_configuration != null) _configuration!.summary,
+      if (timeNote == null) ...[
+        if (flexibleRest && !usingMondayTime)
+          'Usual rest day'
+        else if (_configuration?.preferredMinutesOn(now) == 0 &&
+            !usingMondayTime)
+          'Weekday off'
+        else if (remainingSeconds != null)
+          '${remainingSeconds ~/ 60} min left today',
+        if (_configuration?.maxSessionMinutes case final max?)
+          '$max min max/session',
+      ],
+    ].join(' · ');
     return Container(
       key: const ValueKey('workout-coach-card'),
       padding: const EdgeInsets.all(20),
@@ -299,25 +478,42 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
             ),
           ),
           const SizedBox(height: 12),
-          DropdownButtonFormField<CoachGoal>(
-            key: ValueKey(_goal),
-            initialValue: _goal ?? CoachGoal.consistent,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Your fitness goal',
-              border: OutlineInputBorder(),
-            ),
-            items: [
-              for (final goal in CoachGoal.values)
-                DropdownMenuItem(
-                  value: goal,
-                  child: Text(goal.label, overflow: TextOverflow.ellipsis),
-                ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _configuration == null ? null : _configure,
+                icon: const Icon(Icons.tune, size: 18),
+                label: const Text('Coaching setup'),
+              ),
+              OutlinedButton.icon(
+                onPressed:
+                    data == null || advice == null || _configuration == null
+                    ? null
+                    : () => showCoachWeekAhead(
+                        context,
+                        data: data,
+                        config: _configuration!,
+                        todayAdvice: advice,
+                        todayChoice: choice,
+                        todayCalendar: _todayChoices,
+                        ftp: widget.ftp.round(),
+                        onLoad: (_, ride) => widget.onSelect(ride),
+                      ),
+                icon: const Icon(Icons.calendar_view_week_outlined, size: 18),
+                label: const Text('The week ahead'),
+              ),
             ],
-            onChanged: (goal) {
-              if (goal != null) unawaited(_setGoal(goal));
-            },
           ),
+          if (_configuration != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                summary,
+                style: const TextStyle(color: muted, fontSize: 12),
+              ),
+            ),
           const SizedBox(height: 16),
           Text(
             (planned != null ? 'Today’s planned ride' : advice?.title) ??
@@ -333,13 +529,21 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
           const SizedBox(height: 8),
           Text(
             (planned != null
-                    ? 'Scheduled for today on Intervals.icu.'
+                    ? (advice?.rest == true &&
+                              timeNote?.contains(advice!.reason) != true
+                          ? 'Scheduled on Intervals.icu. ${advice!.reason}'
+                          : 'Scheduled for today on Intervals.icu.')
                     : advice?.reason) ??
                 (_failed
                     ? 'Ride suggestions are unavailable right now. Your workout library is ready.'
                     : 'Looking at your recent rides and available workouts.'),
             style: const TextStyle(color: muted, height: 1.4),
           ),
+          if (timeNote != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(timeNote, style: const TextStyle(color: accent)),
+            ),
           if (advice != null) ...[
             const SizedBox(height: 12),
             Tooltip(
@@ -355,7 +559,12 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  advice.rest
+                  planned != null
+                      ? 'Calendar workout · ${WorkoutTrainingLoad.label(planned.estimatedTss)}'
+                      : _configuration?.phaseOn(now) == CoachPhase.event &&
+                            !advice.rest
+                      ? 'Event load varies'
+                      : advice.rest
                       ? 'Recommended TSS today: 0 · Rest day'
                       : 'Recommended TSS today: ~${advice.recommendedTss.round()}',
                   style: const TextStyle(
@@ -365,22 +574,6 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
                 ),
               ),
             ),
-            if (data?.wellness != null)
-              WorkoutFitnessTrend(history: trendHistory, now: now),
-            if (!hasGraph) ...[
-              const SizedBox(height: 12),
-              Text(
-                '${advice.rides} completed ${advice.rides == 1 ? 'ride' : 'rides'} in the last 7 days',
-                style: const TextStyle(color: muted, fontSize: 12),
-              ),
-              if (planned == null && advice.recoveryNote != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  advice.recoveryNote!,
-                  style: const TextStyle(color: muted, fontSize: 12),
-                ),
-              ],
-            ],
           ],
           if (planned == null && advice?.rest == true) ...[
             const SizedBox(height: 24),
@@ -412,7 +605,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
                     icon: const Icon(Icons.swap_horiz_rounded),
                     color: accent,
                     onPressed: suggestions.length > 1
-                        ? () => setState(() {
+                        ? () => _update(() {
                             final index = suggestions.indexOf(candidate!);
                             _alternativeContent =
                                 suggestions[(index + 1) % suggestions.length]
@@ -424,6 +617,15 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
               ],
             ),
             const SizedBox(height: 6),
+            if (choice.source.startsWith('COACH GENERATED') &&
+                choice.workout.description?.isNotEmpty == true)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  choice.workout.description!,
+                  style: const TextStyle(height: 1.3),
+                ),
+              ),
             Text(
               planned != null
                   ? '${planned.source} · ${plannedSeconds == 0 ? 'Open-ended ride' : '${(plannedSeconds! / 60).round()} min'} · ${WorkoutTrainingLoad.label(planned.estimatedTss)}'
@@ -500,6 +702,52 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
               ),
             ],
           ),
+          if (advice != null) ...[
+            if (data?.wellness != null)
+              WorkoutFitnessTrend(history: trendHistory, now: now),
+            if (data?.powerProfile case final profile?)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: const Text('90-day cycling power'),
+                subtitle: Text(
+                  'Intervals.icu · Synced ${MaterialLocalizations.of(context).formatShortDate(profile.syncedAt.toLocal())}',
+                ),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (profile.bestWatts.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Best average power · ${profile.bestWatts.entries.map((e) {
+                          final duration = e.key < 60 ? '${e.key} sec' : '${e.key ~/ 60} min';
+                          return '$duration ${e.value} W';
+                        }).join(' · ')}',
+                      ),
+                    ),
+                  if (profile.criticalPower != null)
+                    Text('Modeled critical power · ${profile.criticalPower} W'),
+                  if (profile.wPrimeJoules != null)
+                    Text(
+                      'Modeled W′ · ${(profile.wPrimeJoules! / 1000).toStringAsFixed(1)} kJ',
+                    ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            if (!hasGraph) ...[
+              const SizedBox(height: 12),
+              Text(
+                '${advice.rides} completed ${advice.rides == 1 ? 'ride' : 'rides'} in the last 7 days',
+                style: const TextStyle(color: muted, fontSize: 12),
+              ),
+              if (planned == null && advice.recoveryNote != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  advice.recoveryNote!,
+                  style: const TextStyle(color: muted, fontSize: 12),
+                ),
+              ],
+            ],
+          ],
           if (data != null) ...[
             // The graph already identifies Intervals.icu. Keep only actionable
             // sync/account messages alongside it, rather than repeating sources.

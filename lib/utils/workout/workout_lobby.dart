@@ -22,7 +22,10 @@ class WorkoutLobby extends StatefulWidget {
     required this.onFtp,
     required this.onSelect,
     required this.onBrowse,
+    this.onDefaultChanged,
+    this.automaticSelection = false,
     this.onOpenMenu,
+    this.onSetupRider,
     this.loadChoices,
   });
 
@@ -33,8 +36,10 @@ class WorkoutLobby extends StatefulWidget {
   final VoidCallback? onStart;
   final ValueChanged<double> onFtp;
   final ValueChanged<WorkoutLobbyChoice> onSelect;
+  final ValueChanged<WorkoutLobbyChoice?>? onDefaultChanged;
+  final bool automaticSelection;
   final VoidCallback onBrowse;
-  final VoidCallback? onOpenMenu;
+  final VoidCallback? onOpenMenu, onSetupRider;
   final Future<List<WorkoutLobbyChoice>> Function()? loadChoices;
 
   @override
@@ -49,6 +54,7 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
       widget.loadChoices?.call() ??
       WorkoutLobbyChoice.loadChoices(excludeName: widget.name);
   final _scroll = ScrollController();
+  bool _coachTab = false;
   late double? _selectedTss = WorkoutTrainingLoad.estimate(
     widget.segments,
   )?.tss;
@@ -58,6 +64,8 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.segments != widget.segments) {
       _selectedTss = WorkoutTrainingLoad.estimate(widget.segments)?.tss;
+      if (widget.automaticSelection) return;
+      _coachTab = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_scroll.hasClients) return;
         if (MediaQuery.disableAnimationsOf(context)) {
@@ -150,7 +158,11 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
         _label('SELECTED WORKOUT'),
         const SizedBox(height: 10),
         Text(
-          widget.segments.isEmpty ? 'Choose your next ride' : widget.name,
+          widget.segments.isNotEmpty
+              ? widget.name
+              : widget.onDefaultChanged != null
+              ? 'Finding today’s workout…'
+              : 'Choose your next ride',
           style: const TextStyle(
             fontSize: 26,
             height: 1.15,
@@ -228,12 +240,6 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
         ),
       ],
     ),
-  );
-
-  Widget _welcome() => WorkoutCoachCard(
-    ftp: widget.ftp,
-    onSelect: widget.onSelect,
-    onBrowse: widget.onBrowse,
   );
 
   Widget _shelf(double width) => FutureBuilder<List<WorkoutLobbyChoice>>(
@@ -334,57 +340,100 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
         brightness: Brightness.dark,
       ),
     ),
-    child: Material(
-      color: const Color(0xff080f21),
-      child: SafeArea(
-        top: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = math.min(
-              1120.0,
-              math.max(0.0, constraints.maxWidth - 32),
-            );
-            return SingleChildScrollView(
-              key: const ValueKey('workout-lobby'),
-              controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              child: Center(
-                child: SizedBox(
-                  width: width,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (widget.onOpenMenu != null)
-                        WorkoutMenuButton(onPressed: widget.onOpenMenu!),
-                      if (width >= 760)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(flex: 5, child: _welcome()),
-                            const SizedBox(width: 18),
-                            Expanded(
-                              flex: 6,
-                              child: Column(
-                                children: [
-                                  _selected(),
-                                  WorkoutZoneBreakdown(
-                                    segments: widget.segments,
-                                    ftp: widget.ftp,
-                                  ),
-                                ],
-                              ),
+    child: WorkoutCoachCard(
+      ftp: widget.ftp,
+      onSelect: widget.onSelect,
+      onDefaultChanged: widget.onDefaultChanged,
+      onBrowse: widget.onBrowse,
+      builder: (context, card) => _lobby(card),
+    ),
+  );
+
+  Widget _lobby(Widget coachCard) => Material(
+    color: const Color(0xff080f21),
+    child: SafeArea(
+      top: false,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = math.min(
+            1120.0,
+            math.max(0.0, constraints.maxWidth - 32),
+          );
+          return SingleChildScrollView(
+            key: const ValueKey('workout-lobby'),
+            controller: _scroll,
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: Center(
+              child: SizedBox(
+                width: width,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (widget.onSetupRider != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.person_add_alt, size: 18),
+                          label: const Text('Set up your rider profile'),
+                          onPressed: widget.onSetupRider,
+                        ),
+                      ),
+                    if (widget.onOpenMenu != null)
+                      WorkoutMenuButton(onPressed: widget.onOpenMenu!),
+                    if (width >= 760)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 5, child: coachCard),
+                          const SizedBox(width: 18),
+                          Expanded(
+                            flex: 6,
+                            child: Column(
+                              children: [
+                                _selected(),
+                                WorkoutZoneBreakdown(
+                                  segments: widget.segments,
+                                  ftp: widget.ftp,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    else ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<bool>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment(
+                              value: false,
+                              icon: Icon(Icons.directions_bike),
+                              label: Text('Ride'),
+                            ),
+                            ButtonSegment(
+                              value: true,
+                              icon: Icon(Icons.insights),
+                              label: Text('Coach'),
                             ),
                           ],
-                        )
+                          selected: {_coachTab},
+                          onSelectionChanged: (value) =>
+                              setState(() => _coachTab = value.single),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      if (_coachTab)
+                        coachCard
                       else ...[
                         _selected(),
-                        const SizedBox(height: 16),
-                        _welcome(),
                         WorkoutZoneBreakdown(
                           segments: widget.segments,
                           ftp: widget.ftp,
                         ),
                       ],
+                    ],
+                    if (width >= 760 || !_coachTab) ...[
                       const WorkoutAccountPrompt(),
                       const SizedBox(height: 26),
                       Wrap(
@@ -418,12 +467,12 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
                       const SizedBox(height: 12),
                       _shelf(width),
                     ],
-                  ),
+                  ],
                 ),
               ),
-            );
-          },
-        ),
+            ),
+          );
+        },
       ),
     ),
   );

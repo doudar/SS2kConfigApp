@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import '../../services/rider_profiles.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/strava_service.dart';
@@ -92,8 +92,9 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
       optionsDialogShown = true;
     }
 
-    final isStravaConnected = await StravaService.isAuthenticated();
-    final isIntervalsConnected = await IntervalsService.isAuthenticated();
+    final riderId = workoutController.riderId ?? await RiderProfiles.activeId();
+    final isStravaConnected = await StravaService.canUpload(riderId: riderId);
+    final isIntervalsConnected = await IntervalsService.canUpload(riderId: riderId);
     final prefs = await SharedPreferences.getInstance();
     if (_tryCloseDialogIfShown(context, optionsDialogShown)) {
       optionsDialogShown = false;
@@ -128,7 +129,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
           averageCadence: workoutController.averageCadence,
           stravaConnected: isStravaConnected,
           intervalsConnected: isIntervalsConnected,
-          initialChoice: WorkoutExportChoice.loadPreferences(prefs),
+          initialChoice: WorkoutExportChoice.loadPreferences(prefs, riderId: riderId),
         ),
       ),
     );
@@ -137,6 +138,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
     if (!exportChoice.discard) {
       await exportChoice.savePreferences(
         prefs,
+        riderId: riderId,
         stravaConnected: isStravaConnected,
         intervalsConnected: isIntervalsConnected,
       );
@@ -165,6 +167,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
     bool uploadToStrava = false,
     bool uploadToIntervals = false,
   }) async {
+    final riderId = workoutController.riderId ?? await RiderProfiles.activeId();
     final progressMessage = ValueNotifier<String>(
       'Preparing workout export...',
     ); // disposed in finally
@@ -210,7 +213,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
         mapSettings,
         ftp: ftp,
       );
-      final appDir = await getApplicationDocumentsDirectory();
+      final appDir = await RiderProfiles.documents(riderId: riderId);
 
       final workoutsDir = Directory(
         '${appDir.path}${Platform.pathSeparator}workouts',
@@ -254,12 +257,14 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
             fitFilePath,
             workoutName,
             'Workout completed using SmartSpin2k',
+            riderId: riderId,
           ),
         if (uploadToIntervals)
           'Intervals.icu': () => IntervalsService.uploadWorkout(
             fitFilePath,
             workoutName,
             'Workout completed using SmartSpin2k',
+            riderId: riderId,
           ),
       }, onUploading: (app) => progressMessage.value = 'Uploading to $app...');
       if (context.mounted) {

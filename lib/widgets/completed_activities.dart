@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../services/rider_profiles.dart';
 import '../utils/workout/ride_map.dart';
 import '../utils/workout/workout_fit_export.dart';
 import 'package:flutter/material.dart';
@@ -98,6 +98,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
 
     try {
       final page = await FitFileReader.getCompletedActivitiesPage(
+        riderId: widget.workoutController.riderId,
         offset: 0,
         limit: _initialPageSize,
       );
@@ -128,6 +129,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
 
     try {
       final page = await FitFileReader.getCompletedActivitiesPage(
+        riderId: widget.workoutController.riderId,
         offset: _fitOffset,
         limit: _pageSize,
       );
@@ -159,9 +161,10 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
       return;
     }
 
-    final isStravaConnected = await StravaService.isAuthenticated();
+    final prefs = await RiderPreferences.open(riderId: widget.workoutController.riderId);
+    final isStravaConnected = await StravaService.canUpload(riderId: prefs.riderId);
     var uploadMap = isStravaConnected
-        ? RideMapSettings.load(await SharedPreferences.getInstance())
+        ? RideMapSettings.load(prefs.prefs, riderId: prefs.riderId)
         : const RideMapSettings();
     if (!context.mounted) return;
 
@@ -247,7 +250,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
       try {
         success = await WorkoutFitExport.uploadSavedRide(
           File(activity.filePath), uploadMap, (path) => StravaService.uploadActivity(
-            path, activity.name, 'Workout completed using SmartSpin2k',
+            path, activity.name, 'Workout completed using SmartSpin2k', riderId: prefs.riderId,
           ),
           fallbackFtp: widget.workoutController.ftpValue,
         );
@@ -296,7 +299,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
       return;
     }
 
-    final savedInProgressPath = await WorkoutStorage.loadInProgressFilePath();
+    final savedInProgressPath = await WorkoutStorage.loadInProgressFilePath(riderId: widget.workoutController.riderId);
     if (savedInProgressPath == null ||
         savedInProgressPath != activity.filePath) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -308,7 +311,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
       return;
     }
 
-    final savedState = await WorkoutStorage.loadWorkoutState();
+    final savedState = await WorkoutStorage.loadWorkoutState(riderId: widget.workoutController.riderId);
     final workoutContent = savedState['workoutContent'] as String?;
     if (workoutContent == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -361,7 +364,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
       await FitFileReader.deleteActivityMetadata(activity.filePath);
       await FitFileReader.deleteWorkoutThumbnail(activity.filePath);
       if (activity.isInProgress) {
-        final inProgressPath = await WorkoutStorage.loadInProgressFilePath();
+        final inProgressPath = await WorkoutStorage.loadInProgressFilePath(riderId: widget.workoutController.riderId);
         if (inProgressPath == activity.filePath) {
           await WorkoutStorage.clearWorkoutState();
         }

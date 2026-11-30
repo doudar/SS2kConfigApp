@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform, HttpServer, InternetAddress, ContentType, HttpRequest;
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'rider_profiles.dart';
 import 'package:flutter/material.dart';
 import '../widgets/workout_dialog.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -23,45 +23,78 @@ class StravaService {
   static const String _refreshTokenKey = 'strava_refresh_token';
   static const String _expiresAtKey = 'strava_expires_at';
 
+  static const _scopeKey = 'strava_scope';
+  static const _athleteIdKey = 'strava_athlete_id';
+  static final _refreshing = <(String, String), Future<bool>>{};
+
   // Get stored tokens
-  static Future<Map<String, String?>> getStoredTokens() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<Map<String, String?>> getStoredTokens({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     return {
       'accessToken': prefs.getString(_accessTokenKey),
       'refreshToken': prefs.getString(_refreshTokenKey),
       'expiresAt': prefs.getString(_expiresAtKey),
+      'scope': prefs.getString(_scopeKey),
+      'athleteId': prefs.getString(_athleteIdKey),
     };
   }
 
   // Store tokens
-  static Future<void> _storeTokens(String accessToken, String refreshToken, String expiresAt) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_accessTokenKey, accessToken);
-    await prefs.setString(_refreshTokenKey, refreshToken);
-    await prefs.setString(_expiresAtKey, expiresAt);
+  static Future<bool> _storeTokens(
+    String riderId,
+    String accessToken,
+    String refreshToken,
+    String expiresAt, {
+    String? scope,
+    String? athleteId,
+    String? state,
+    String? previousRefresh,
+  }) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    if (previousRefresh != null && prefs.getString(_refreshTokenKey) != previousRefresh) return false;
+    if (state != null && !RiderProfiles.finishAuthorization('strava', riderId, state)) return false;
+    final saved = await Future.wait([
+      prefs.setString(_accessTokenKey, accessToken),
+      prefs.setString(_refreshTokenKey, refreshToken),
+      prefs.setString(_expiresAtKey, expiresAt),
+      if (scope == null) prefs.remove(_scopeKey) else prefs.setString(_scopeKey, scope),
+      if (athleteId == null) prefs.remove(_athleteIdKey) else prefs.setString(_athleteIdKey, athleteId),
+    ]);
     connectionChanges.value++;
+    return saved.every((ok) => ok);
   }
 
   // Clear stored tokens
-  static Future<void> clearTokens() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_accessTokenKey);
-    await prefs.remove(_refreshTokenKey);
-    await prefs.remove(_expiresAtKey);
+  static Future<void> clearTokens({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    await Future.wait([
+      RiderProfiles.cancelAuthorization('strava', prefs),
+      prefs.remove(_accessTokenKey),
+      prefs.remove(_refreshTokenKey),
+      prefs.remove(_expiresAtKey),
+      prefs.remove(_athleteIdKey),
+      prefs.remove(_scopeKey),
+    ]);
     connectionChanges.value++;
   }
 
   // Check if user is authenticated (refresh if needed)
-  static Future<bool> isAuthenticated() async {
-    final tokens = await getStoredTokens();
+  static Future<bool> isAuthenticated({String? riderId}) async {
+    final owner = riderId ?? await RiderProfiles.activeId();
+    final tokens = await getStoredTokens(riderId: owner);
     if (tokens['accessToken'] == null) return false;
 
     // Check if token is expired
     if (tokens['expiresAt'] != null) {
-      final expiresAt = int.parse(tokens['expiresAt']!);
+      final expiresAt = int.tryParse(tokens['expiresAt']!);
+      if (expiresAt == null) return false;
       if (DateTime.now().millisecondsSinceEpoch / 1000 >= expiresAt) {
         // Token is expired, try to refresh
-        return await _refreshToken(tokens['refreshToken']!);
+        final refresh = tokens['refreshToken'];
+        if (refresh == null) return false;
+        final key = (owner, refresh);
+        return await (_refreshing[key] ??= _refreshToken(refresh, owner)
+            .whenComplete(() { _refreshing.remove(key); }));
       }
     }
 
@@ -69,7 +102,7 @@ class StravaService {
   }
 
   // Refresh token
-  static Future<bool> _refreshToken(String refreshToken) async {
+  static Future<bool> _refreshToken(String refreshToken, String riderId) async {
     try {
       final response = await http.post(
         Uri.parse(_tokenUrl),
@@ -83,12 +116,17 @@ class StravaService {
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        await _storeTokens(
+        final current = await getStoredTokens(riderId: riderId);
+        if (current['refreshToken'] != refreshToken) return false;
+        return await _storeTokens(
+          riderId,
           data['access_token'],
           data['refresh_token'],
           data['expires_at'].toString(),
+          previousRefresh: refreshToken,
+          athleteId: current['athleteId'],
+          scope: data['scope']?.toString() ?? current['scope'],
         );
-        return true;
       }
       return false;
     } catch (e) {
@@ -99,6 +137,8 @@ class StravaService {
 
   // Start OAuth flow
   static Future<void> authenticate(BuildContext context) async {
+    final riderId = await RiderProfiles.activeId();
+    if (!context.mounted) return;
     // Show instructions dialog
     await showDialog(
       context: context,
@@ -118,7 +158,10 @@ class StravaService {
       ),
     );
     // Helper to show a snack bar safely
+    if (riderId != await RiderProfiles.activeId() || !context.mounted) return;
+    final state = await RiderProfiles.beginAuthorization('strava', riderId);
     void showSnack(String msg) {
+      if (!context.mounted) return;
       final scaffold = ScaffoldMessenger.maybeOf(context);
       scaffold?.showSnackBar(
         SnackBar(content: Text(msg), duration: const Duration(seconds: 3)),
@@ -126,18 +169,18 @@ class StravaService {
     }
 
     Future<bool> _tryLaunch(Uri uri, {LaunchMode mode = LaunchMode.platformDefault}) async {
-      debugPrint('[StravaAuth] Attempting launch: $uri (mode=$mode)');
+      debugPrint('[StravaAuth] Attempting launch: ${uri.host} (mode=$mode)');
       try {
         final can = await canLaunchUrl(uri);
         if (!can) {
-          debugPrint('[StravaAuth] canLaunchUrl returned false for: $uri');
+          debugPrint('[StravaAuth] canLaunchUrl returned false for: ${uri.host}');
           return false;
         }
         final launched = await launchUrl(uri, mode: mode);
-        debugPrint('[StravaAuth] launchUrl result for $uri: $launched');
+        debugPrint('[StravaAuth] launchUrl result for ${uri.host}: $launched');
         return launched;
       } catch (e) {
-        debugPrint('[StravaAuth] Exception launching $uri: $e');
+        debugPrint('[StravaAuth] Exception launching ${uri.host}: $e');
         return false;
       }
     }
@@ -150,7 +193,8 @@ class StravaService {
         'client_id': Environment.stravaClientId,
         'redirect_uri': redirectUri,
         'response_type': 'code',
-        'approval_prompt': 'auto',
+        'state': state,
+        'approval_prompt': 'force',
         'scope': 'activity:write,read',
       };
 
@@ -191,7 +235,11 @@ class StravaService {
         return;
       }
 
-      final success = await handleAuthCallback(code);
+      final success = await handleAuthCallback(
+        code,
+        state: request.uri.queryParameters['state'],
+        scope: request.uri.queryParameters['scope'],
+      );
       showSnack(success ? 'Strava connected' : 'Failed to connect to Strava');
       return;
     }
@@ -201,7 +249,8 @@ class StravaService {
       'client_id': Environment.stravaClientId,
       'redirect_uri': _redirectUri,
       'response_type': 'code',
-      'approval_prompt': 'auto',
+      'state': state,
+      'approval_prompt': 'force',
       'scope': 'activity:write,read',
     };
 
@@ -338,7 +387,13 @@ class StravaService {
   }
 
   // Handle OAuth callback
-  static Future<bool> handleAuthCallback(String code) async {
+  static Future<bool> handleAuthCallback(
+    String code, {
+    String? state,
+    String? scope,
+  }) async {
+    final riderId = await RiderProfiles.takeAuthorization('strava', state);
+    if (riderId == null) return false;
     try {
       final response = await http.post(
         Uri.parse(_tokenUrl),
@@ -354,12 +409,15 @@ class StravaService {
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        await _storeTokens(
+        return await _storeTokens(
+          riderId,
           data['access_token'],
           data['refresh_token'],
           data['expires_at'].toString(),
+          state: state!,
+          athleteId: data['athlete']?['id']?.toString(),
+          scope: data['scope']?.toString() ?? scope,
         );
-        return true;
       }
       return false;
     } catch (e) {
@@ -368,12 +426,25 @@ class StravaService {
     }
   }
 
+  static bool _hasUploadScope(Map<String, String?> tokens) {
+    final scope = tokens['scope'];
+    return tokens['accessToken'] != null &&
+        (scope == null || scope.split(RegExp(r'[,\s]+')).contains('activity:write'));
+  }
+
+  static Future<bool> canUpload({String? riderId}) async {
+    final owner = riderId ?? await RiderProfiles.activeId();
+    return await isAuthenticated(riderId: owner) && _hasUploadScope(await getStoredTokens(riderId: owner));
+  }
+
   // Upload activity
-  static Future<bool> uploadActivity(String filePath, String name, String description) async {
-    if (!await isAuthenticated()) return false;
+  static Future<bool> uploadActivity(String filePath, String name, String description, {String? riderId}) async {
+    final owner = riderId ?? await RiderProfiles.activeId();
+    if (!await isAuthenticated(riderId: owner)) return false;
 
     try {
-      final tokens = await getStoredTokens();
+      final tokens = await getStoredTokens(riderId: owner);
+      if (!_hasUploadScope(tokens)) return false;
       final accessToken = tokens['accessToken'];
       
       var request = http.MultipartRequest(

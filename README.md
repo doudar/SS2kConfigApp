@@ -242,8 +242,18 @@ The regular workout lobby prescribes a session and searches the built-in, saved,
 and connected Intervals.icu libraries for a varied workout within 10% of its
 target TSS. When the library lacks a match, the coach builds a ride with a
 warm-up, a structured main set, and a cooldown. Easy days use gentle changes
-in power. Riders choose Stay consistent, Build
-endurance, Improve performance, or Ease back in. The card explains the suggestion
+in power. Open **Coaching setup** and choose one preset in **Basic**, or switch
+to **Advanced** to select the training principle, methodology and ambition
+individually. The description explains the training and fatigue to expect and
+estimates riding hours for the next seven days. Advanced options include a
+target event, recovery-guided or TSS-driven adjustment, and power prescription.
+In either mode, open **Time Commitment** to set a preferred daily riding time and a maximum
+length for any coach-suggested session. The starting schedule reserves Monday for rest,
+allows 45 minutes Tuesday through Friday and 90 minutes on Saturday and Sunday.
+For any weekday, **Use daily plan** follows the usual preference and **Coach decides** lets the coach pick the duration for that day. A separate maximum can cap every suggested session. Completed riding counts toward that day’s
+preference. A close library match may run up to 10% longer than the remaining
+preferred time (at most five minutes), within the session maximum. Scheduled
+Intervals.icu rides retain their original durations and show time conflicts. The card explains the suggestion
 in plain language and can recommend a rest day. It shows Intervals.icu Fitness,
 Fatigue and Form with a recent-history chart when multiple days are available;
 tap or hover over the chart to inspect a day. Workout cards and the library show
@@ -287,6 +297,30 @@ sparse or incomplete history produces gentle suggestions.
 Uploaded local rides are deduplicated against Intervals.icu history. The coach
 can recognize hard efforts in the local FIT power record even when long
 recoveries bring down the ride's average intensity.
+
+Expand **90-day cycling power** in the coach card to review best average watts
+for 5 seconds, 1 minute, 5 minutes, and 20 minutes. When Intervals.icu supplies
+a two-parameter power model, the card also shows estimated critical power (W)
+and W′ (kJ). The app reads these with activity access and stores a compact
+snapshot for the connected athlete on the device. It refreshes the profile
+daily when the coach is opened and shows the last successful sync date offline
+for up to 30 days. FTP is the default power basis. Riders can choose modeled
+or tested critical power, a power-duration curve with optional W′ accounting,
+measured maximal lactate steady-state power, or power zones from a metabolic
+test. These settings change the loadable interval targets. Missing measurements
+fall back to FTP and the recommendation explains the fallback.
+
+**The week ahead** shows the next seven local dates. Open a date to inspect
+the workout, duration and effort, then load it into the normal preview. The
+forecast counts projected sessions toward fatigue and gives scheduled cycling
+workouts on Intervals.icu precedence. It reads the calendar and keeps an
+offline copy for up to two days.
+
+On shared bikes, tap the rider icon and name in the workout header to switch,
+edit, or add riders before starting. The first rider inherits existing rides,
+FTP and connections. Each additional rider has their own local history,
+coaching preferences, cache and connected accounts. Open **Connected apps**
+in the rider picker to authorize Strava or Intervals.icu for the active rider.
 
 With Intervals.icu wellness access, today's Fitness (CTL), Fatigue (ATL), and
 Form (CTL minus ATL) take precedence over the fallback weekly-load cap.

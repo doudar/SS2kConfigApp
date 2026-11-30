@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/main.dart';
+import 'package:ss2kconfigapp/services/rider_profiles.dart';
 import 'package:ss2kconfigapp/utils/theme_provider.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_connected_accounts.dart';
 
@@ -56,7 +57,11 @@ void main() {
             tester.element(find.text('Current ride')),
           );
           await tester.pumpAndSettle();
-          links.success('smartspin2k://$host?code=test-code');
+          final state = await RiderProfiles.beginAuthorization(
+            host == 'redirect' ? 'strava' : 'intervals',
+            RiderProfiles.primary,
+          );
+          links.success('smartspin2k://$host?code=test-code&state=$state');
           await tester.pump();
           await tester.pump(const Duration(seconds: 1));
           await tester.pump();

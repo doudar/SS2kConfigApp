@@ -6,6 +6,7 @@ import 'workout_ftp_dialog.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import '../screens/calibration_screen.dart';
 import '../services/intervals_service.dart';
+import '../services/rider_profiles.dart';
 import '../services/intervals_workout_converter.dart';
 import '../utils/workout/workout_controller.dart';
 import '../utils/workout/workout_constants.dart';
@@ -28,7 +29,7 @@ import 'ride_map_dialog.dart';
 /// hosting screen (`WorkoutScreen`) only supplies dependencies and reacts
 /// to workout load events via a single callback.
 class WorkoutMenu extends StatelessWidget {
-  static List<Map<String, dynamic>>? _intervalsFoldersCache;
+  static ({String rider, int connection, List<Map<String, dynamic>> folders})? _intervalsFoldersCache;
 
   const WorkoutMenu({
     super.key,
@@ -237,7 +238,10 @@ class WorkoutMenu extends StatelessWidget {
 
   Future<void> _loadTodaysWorkoutFromIntervals(BuildContext context) async {
     try {
-      if (!await IntervalsService.isAuthenticated()) {
+      final rider = await RiderProfiles.activeId();
+      final connection = IntervalsService.connectionChanges.value;
+      bool current() => workoutController.riderId == rider && connection == IntervalsService.connectionChanges.value;
+      if (!await IntervalsService.isAuthenticated(riderId: rider)) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Please connect to Intervals.icu first in Connected Accounts'),
@@ -251,7 +255,8 @@ class WorkoutMenu extends StatelessWidget {
         const SnackBar(content: Text('Loading today\'s workout from Intervals.icu...'), duration: Duration(seconds: 2)),
       );
 
-      final todaysWorkout = await IntervalsService.getTodaysWorkout();
+      final todaysWorkout = await IntervalsService.getTodaysWorkout(riderId: rider);
+      if (!context.mounted || !current()) return;
       if (todaysWorkout == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -281,7 +286,9 @@ class WorkoutMenu extends StatelessWidget {
         return;
       }
 
-      await _saveIntervalsWorkoutToLibrary(todaysWorkoutMap, workoutContent);
+      if (!current()) return;
+      await _saveIntervalsWorkoutToLibrary(todaysWorkoutMap, workoutContent, rider);
+      if (!context.mounted || !current()) return;
 
       workoutController.loadWorkout(workoutContent);
       onWorkoutLoaded(workoutContent, name: todaysWorkoutMap['name'] ?? 'Today\'s Workout');
@@ -301,7 +308,10 @@ class WorkoutMenu extends StatelessWidget {
 
   Future<void> _pickWorkoutFromIntervals(BuildContext context) async {
     try {
-      if (!await IntervalsService.isAuthenticated()) {
+      final rider = await RiderProfiles.activeId();
+      final connection = IntervalsService.connectionChanges.value;
+      bool current() => workoutController.riderId == rider && connection == IntervalsService.connectionChanges.value;
+      if (!await IntervalsService.isAuthenticated(riderId: rider)) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Please connect to Intervals.icu first in Connected Accounts'),
@@ -313,7 +323,8 @@ class WorkoutMenu extends StatelessWidget {
       await showDialog<Map<String, dynamic>>(
         context: context,
         builder: (dialogCtx) {
-          List<Map<String, dynamic>> folders = _intervalsFoldersCache ?? [];
+          final cached = _intervalsFoldersCache;
+          List<Map<String, dynamic>> folders = cached != null && cached.rider == rider && cached.connection == connection ? cached.folders : [];
           bool isLoading = folders.isEmpty;
           String? error;
           bool started = false;
@@ -325,9 +336,10 @@ class WorkoutMenu extends StatelessWidget {
               started = true;
             });
             try {
-              final fetched = await IntervalsService.getWorkoutFolders();
+              final fetched = await IntervalsService.getWorkoutFolders(riderId: rider);
+              if (!current()) return;
               if (fetched.isNotEmpty) {
-                _intervalsFoldersCache = fetched;
+                _intervalsFoldersCache = (rider: rider, connection: connection, folders: fetched);
                 folders = fetched;
               } else {
                 error = 'No Intervals.icu folders found';
@@ -449,7 +461,7 @@ class WorkoutMenu extends StatelessWidget {
           );
         },
       ).then((selectedWorkout) async {
-        if (selectedWorkout == null) return;
+        if (selectedWorkout == null || !current()) return;
 
         final zwoContent = _convertIntervalsWorkoutToZwo(Map<String, dynamic>.from(selectedWorkout));
 
@@ -465,7 +477,9 @@ class WorkoutMenu extends StatelessWidget {
           return;
         }
 
-        await _saveIntervalsWorkoutToLibrary(Map<String, dynamic>.from(selectedWorkout), zwoContent);
+        if (!current()) return;
+        await _saveIntervalsWorkoutToLibrary(Map<String, dynamic>.from(selectedWorkout), zwoContent, rider);
+        if (!context.mounted || !current()) return;
         workoutController.loadWorkout(zwoContent);
         onWorkoutLoaded(zwoContent, name: (selectedWorkout['name'] ?? 'Intervals.icu Workout').toString());
         ScaffoldMessenger.of(context).showSnackBar(
@@ -482,11 +496,12 @@ class WorkoutMenu extends StatelessWidget {
     }
   }
 
-  Future<void> _saveIntervalsWorkoutToLibrary(Map<String, dynamic> workout, String zwoContent) async {
+  Future<void> _saveIntervalsWorkoutToLibrary(Map<String, dynamic> workout, String zwoContent, String riderId) async {
     final workoutName = (workout['name'] ?? 'Intervals.icu Workout').toString();
-    final thumb = await _getOrGenerateIntervalsThumb(workout);
+    final thumb = await _getOrGenerateIntervalsThumb(workout, riderId: riderId);
     final thumbnailData = thumb ?? base64Encode(utf8.encode('placeholder'));
     await WorkoutStorage.saveOrUpdateWorkoutToLibrary(
+      riderId: riderId,
       workoutContent: zwoContent,
       workoutName: workoutName,
       thumbnailData: thumbnailData,
@@ -562,12 +577,12 @@ class WorkoutMenu extends StatelessWidget {
   String? _convertIntervalsWorkoutToZwo(Map<String, dynamic> workout) =>
       IntervalsWorkoutConverter.convertEventToZwo(workout);
 
-  Future<String?> _getOrGenerateIntervalsThumb(Map<String, dynamic> workout) async {
+  Future<String?> _getOrGenerateIntervalsThumb(Map<String, dynamic> workout, {String? riderId}) async {
     final zwoContent = _convertIntervalsWorkoutToZwo(workout);
     if (zwoContent == null) return null;
 
     final workoutName = (workout['name'] ?? 'Intervals.icu Workout').toString();
-    return WorkoutStorage.getOrGenerateWorkoutThumbnail(workoutName: workoutName, workoutContent: zwoContent);
+    return WorkoutStorage.getOrGenerateWorkoutThumbnail(workoutName: workoutName, workoutContent: zwoContent, riderId: riderId ?? workoutController.riderId);
   }
 
   /// Reuse the library's existing load/resume flows from the Arcade lobby.

@@ -23,6 +23,8 @@ Widget app({
   Future<void> Function(BuildContext)? reconnect,
   Future<CoachData> Function(double, {bool refreshRemote})? load,
   ValueChanged<WorkoutLobbyChoice>? onSelect,
+  ValueChanged<WorkoutLobbyChoice?>? onDefaultChanged,
+  Widget Function(BuildContext, Widget)? builder,
   CoachData? data,
   double ftp = 200,
 }) => MaterialApp(
@@ -32,6 +34,8 @@ Widget app({
       child: WorkoutCoachCard(
         ftp: ftp,
         onSelect: onSelect ?? (_) {},
+        onDefaultChanged: onDefaultChanged,
+        builder: builder,
         onBrowse: () {},
         isConnected: isConnected ?? () async => true,
         reconnect: reconnect ?? (_) async {},
@@ -39,8 +43,16 @@ Widget app({
         load:
             load ??
             (_, {bool refreshRemote = false}) async =>
-                data ?? CoachData(history: [], candidates: fixtures.choices),
-        saveGoal: (_) async {},
+                data ??
+                CoachData(
+                  history: [],
+                  candidates: fixtures.choices,
+                  configuration: const CoachConfiguration(
+                    preferredDailyMinutes: null,
+                    weekdayMinutes: {},
+                  ),
+                ),
+        saveConfiguration: (_) async {},
       ),
     ),
   ),
@@ -48,6 +60,85 @@ Widget app({
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'a hidden coach resolves the calendar first and keeps the dialog in sync',
+    (tester) async {
+      final firstCalendar = Completer<Map<String, dynamic>?>();
+      var opens = 0;
+      final defaults = <WorkoutLobbyChoice?>[];
+      await tester.pumpWidget(
+        app(
+          loadToday: () =>
+              ++opens == 1 ? firstCalendar.future : Future.value(null),
+          onDefaultChanged: defaults.add,
+          onSelect: (_) =>
+              fail('Automatic selection must not be treated as manual'),
+          builder: (context, card) => TextButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => Dialog(child: SingleChildScrollView(child: card)),
+            ),
+            child: const Text('Open coach'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(defaults, isEmpty);
+      firstCalendar.complete(plan('Scheduled tempo'));
+      await tester.pumpAndSettle();
+      expect(defaults.single?.name, 'Scheduled tempo');
+      expect(find.text('Scheduled tempo'), findsNothing);
+      await tester.tap(find.text('Open coach'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scheduled tempo'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(defaults.length, 2);
+      expect(defaults.last, isNotNull);
+      expect(defaults.last!.name, isNot('Scheduled tempo'));
+      expect(find.text(defaults.last!.name), findsOneWidget);
+      expect(find.text('Scheduled tempo'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'resolving a rest day clears the previous automatic workout once',
+    (tester) async {
+      final defaults = <WorkoutLobbyChoice?>[];
+      var hasCalendar = true;
+      await tester.pumpWidget(
+        app(
+          loadToday: () async => hasCalendar ? plan('Scheduled ride') : null,
+          onDefaultChanged: defaults.add,
+          data: CoachData(
+            candidates: fixtures.choices,
+            history: [
+              CoachRide(
+                id: 'hard',
+                start: DateTime.now().subtract(const Duration(hours: 1)),
+                seconds: 3600,
+                tss: 150,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(defaults.single?.name, 'Scheduled ride');
+      hasCalendar = false;
+      for (var i = 0; i < 2; i++) {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(defaults.length, 2);
+      expect(defaults.last, isNull);
+    },
+  );
 
   testWidgets(
     'manual refresh reloads plan and coach data without the cooldown',

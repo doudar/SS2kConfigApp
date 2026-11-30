@@ -234,6 +234,9 @@ class _Benefit extends StatelessWidget {
   );
 }
 
+const cyclingCoachGuideUrl =
+    'https://smartspin2k.com/blog/cycling-coach-guide/';
+
 Future<void> openSmartSpinLink(BuildContext context, String url) async {
   try {
     if (await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) {

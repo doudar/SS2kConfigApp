@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'dart:math' as math show sqrt, max;
 import 'dart:io';
 import 'package:clock/clock.dart';
-import 'package:path_provider/path_provider.dart';
+import '../../services/rider_profiles.dart';
 import '../device_data.dart';
 import '../device_transport_state.dart';
 import 'workout_parser.dart';
@@ -64,6 +64,10 @@ class WorkoutController extends ChangeNotifier {
   // Static map to store device-specific controllers
   static final Map<String, WorkoutController> _instances = {};
   bool _isDisposed = false;
+  String? _riderId;
+  String? get riderId => _riderId;
+  int _riderRevision = 0;
+  late Future<void> _ready;
   late final ConnectedEpochWatcher _connectedEpochWatcher;
   static const _targetUpdateInterval = Duration(seconds: 2);
   DateTime? _lastTargetUpdate;
@@ -92,6 +96,13 @@ class WorkoutController extends ChangeNotifier {
   final BluetoothDevice device;
   bool _isCountingDown = false;
   String? _currentWorkoutContent;
+  int? _manualSelectionDay;
+  bool get hasManualWorkoutSelection =>
+      _manualSelectionDay == _localDay(clock.now());
+  static int _localDay(DateTime date) =>
+      date.year * 10000 + date.month * 100 + date.day;
+  static const _freeRideContent =
+      '<workout_file><name>Free Ride</name><workout><FreeRide Duration="0"/></workout></workout_file>';
   double _totalDistance = 0; // Track total distance in meters
   double _lastAltitude = 100.0; // Starting altitude in meters
   double _totalAscent = 0; // Track total ascent in meters
@@ -128,7 +139,7 @@ class WorkoutController extends ChangeNotifier {
         if (isPlaying) _updateTargetPower(force: true);
       },
     )..attach();
-    _initializeController();
+    _ready = _initializeController();
   }
 
   // Override dispose to only mark as disposed
@@ -142,6 +153,7 @@ class WorkoutController extends ChangeNotifier {
   // Method to cleanup when completely done with a device
   void cleanup() {
     progressTimer?.cancel();
+    _isDisposed = true;
     _connectedEpochWatcher.dispose();
     final deviceId = device.remoteId.str;
     _instances.remove(deviceId);
@@ -155,23 +167,69 @@ class WorkoutController extends ChangeNotifier {
     return currentPower > 0 ? 1.5 * math.sqrt(currentPower) : 0.0;
   }
 
-  Future<void> _initializeController() async {
-    // Load saved FTP value
-    ftpValue = await WorkoutStorage.loadFTP();
+  /// Loads only the active rider’s saved selection and FTP. The lobby calls this
+  /// after a switch and when reusing a controller for another device.
+  Future<void> switchRider() async {
+    await _ready;
+    final id = await RiderProfiles.activeId();
+    if (id == _riderId) return;
+    _ready = _initializeController(riderId: id, clearPrevious: true);
+    await _ready;
+  }
 
-    // Load saved workout state
-    final savedState = await WorkoutStorage.loadWorkoutState();
-    _inProgressFilePath = await WorkoutStorage.loadInProgressFilePath();
-    if (_inProgressFilePath != null) {
-      final inProgressFile = File(_inProgressFilePath!);
-      if (!await inProgressFile.exists()) {
-        _inProgressFilePath = null;
-        await WorkoutStorage.saveInProgressFilePath(null);
-      }
+  Future<void> _initializeController({
+    String? riderId,
+    bool clearPrevious = false,
+  }) async {
+    final revision = ++_riderRevision;
+    final id = riderId ?? await RiderProfiles.activeId();
+    if (revision != _riderRevision || _isDisposed) return;
+    _riderId = id;
+    if (clearPrevious) {
+      progressTimer?.cancel();
+      _resetProgress();
+      segments = [];
+      workoutName = null;
+      totalDuration = 0;
+      maxPower = 0;
+      ftpValue = 200;
+      _currentWorkoutContent = null;
+      _manualSelectionDay = null;
+      _inProgressFilePath = null;
+      _lastWorkoutStateSave = null;
+      _lastTargetUpdate = null;
+      _lastTargetSegment = null;
+      _lastRecordedSecond = -1;
+      currentSegmentTimeRemaining = 0;
+      trackPoints.clear();
+      _isFreeRide = false;
+      _isUnlimitedFreeRide = false;
+      _isCountingDown = false;
     }
+    final ftp = await WorkoutStorage.loadFTP(riderId: id);
+    final savedState = await WorkoutStorage.loadWorkoutState(riderId: id);
+    var journal = await WorkoutStorage.loadInProgressFilePath(riderId: id);
+    if (journal != null && !await File(journal).exists()) {
+      journal = null;
+      await WorkoutStorage.saveInProgressFilePath(null, riderId: id);
+    }
+    if (revision != _riderRevision || _isDisposed) return;
+    ftpValue = ftp;
+    _inProgressFilePath = journal;
     final workoutContent = savedState['workoutContent'] as String?;
 
     if (workoutContent != null) {
+      _restoreSelectionDay(savedState, workoutContent);
+      final resumable =
+          journal != null ||
+          savedState['wasPlaying'] == true ||
+          (savedState['progressPosition'] as num? ?? 0) > 0 ||
+          (savedState['workoutProgressTime'] as num? ?? 0) > 0;
+      // Fetch today's plan before exposing an old, unstarted automatic ride.
+      if (!resumable && !hasManualWorkoutSelection) {
+        if (clearPrevious) notifyListeners();
+        return;
+      }
       // Load the saved workout
       loadWorkout(workoutContent, isResume: true);
 
@@ -198,25 +256,29 @@ class WorkoutController extends ChangeNotifier {
       // Do not auto-resume on app launch; wait for explicit user action.
       isPlaying = false;
     }
+    if (clearPrevious) notifyListeners();
   }
 
   Future<bool> restoreSavedWorkoutState({bool autoPlay = false}) async {
-    final savedState = await WorkoutStorage.loadWorkoutState();
+    final savedState = await WorkoutStorage.loadWorkoutState(riderId: _riderId);
     final workoutContent = savedState['workoutContent'] as String?;
     if (workoutContent == null) {
       return false;
     }
 
-    _inProgressFilePath = await WorkoutStorage.loadInProgressFilePath();
+    _inProgressFilePath = await WorkoutStorage.loadInProgressFilePath(
+      riderId: _riderId,
+    );
     if (_inProgressFilePath != null) {
       final inProgressFile = File(_inProgressFilePath!);
       if (!await inProgressFile.exists()) {
         _inProgressFilePath = null;
-        await WorkoutStorage.saveInProgressFilePath(null);
+        await WorkoutStorage.saveInProgressFilePath(null, riderId: _riderId);
       }
     }
 
     isPlaying = false;
+    _restoreSelectionDay(savedState, workoutContent);
     loadWorkout(workoutContent, isResume: true);
 
     final savedProgress = savedState['progressPosition'];
@@ -296,7 +358,7 @@ class WorkoutController extends ChangeNotifier {
       }
     }
 
-    final Directory appDir = await getApplicationDocumentsDirectory();
+    final Directory appDir = await RiderProfiles.documents(riderId: _riderId);
     final Directory workoutsDir = Directory(
       '${appDir.path}${Platform.pathSeparator}workouts',
     );
@@ -319,7 +381,7 @@ class WorkoutController extends ChangeNotifier {
       mode: FileMode.write,
     );
     _inProgressFilePath = filePath;
-    await WorkoutStorage.saveInProgressFilePath(filePath);
+    await WorkoutStorage.saveInProgressFilePath(filePath, riderId: _riderId);
     return inProgressFile;
   }
 
@@ -441,7 +503,7 @@ class WorkoutController extends ChangeNotifier {
   Future<void> clearInProgressFile() async {
     final existingPath = _inProgressFilePath;
     _inProgressFilePath = null;
-    await WorkoutStorage.saveInProgressFilePath(null);
+    await WorkoutStorage.saveInProgressFilePath(null, riderId: _riderId);
     if (existingPath == null) return;
 
     final file = File(existingPath);
@@ -557,7 +619,45 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
-  void loadWorkout(String xmlContent, {bool isResume = false}) {
+  void _restoreSelectionDay(Map<String, dynamic> state, String content) {
+    _manualSelectionDay = state['manualSelectionDay'] as int?;
+    // Before selection ownership was saved, Anthony's Mix was loaded by
+    // default. Other saved choices were explicitly loaded by the rider.
+    if (!state.containsKey('manualSelectionDay') &&
+        state['timestamp'] is int &&
+        WorkoutParser.parseZwoFile(content).name !=
+            WorkoutStorage.defaultWorkoutName) {
+      _manualSelectionDay = _localDay(
+        DateTime.fromMillisecondsSinceEpoch(state['timestamp'] as int),
+      );
+    }
+  }
+
+  /// Applies the current calendar/coach pick while the rider is choosing a
+  /// workout. A rest day leaves an open ride available without starting it.
+  bool applySuggestedWorkout(String? content) {
+    if (_isDisposed ||
+        _riderId == null ||
+        hasManualWorkoutSelection ||
+        isPlaying ||
+        _workoutStartTime != null ||
+        _inProgressFilePath != null ||
+        _isCountingDown ||
+        progressPosition > 0 ||
+        _workoutProgressTime > 0) {
+      return false;
+    }
+    final target = content ?? _freeRideContent;
+    if (_currentWorkoutContent == target) return false;
+    loadWorkout(target, automatic: true);
+    return true;
+  }
+
+  void loadWorkout(
+    String xmlContent, {
+    bool isResume = false,
+    bool automatic = false,
+  }) {
     try {
       final workoutData = WorkoutParser.parseZwoFile(xmlContent);
 
@@ -633,30 +733,14 @@ class WorkoutController extends ChangeNotifier {
 
       // Only reset these values if it's not a resume
       if (!isResume) {
-        // The controller is reused across rides. Set a fresh timestamp when
-        // the next ride starts, rather than retaining the previous ride's date.
-        _workoutStartTime = null;
-        progressPosition = 0;
-        actualPowerPoints = {};
-        actualHrPoints = {};
-        actualCadencePoints = {};
-        _powerPointsList.clear();
-        _hrPointsList.clear();
-        _cadencePointsList.clear();
-        _totalDistance = 0;
-        _lastAltitude = 100.0;
-        _totalAscent = 0;
-        _workoutProgressTime = 0;
-        _skippedTime = 0;
-        _lastTrackPointTime = 0;
-        isPlaying =
-            false; // Ensure workout starts in stopped state for fresh loads
+        _manualSelectionDay = automatic ? null : _localDay(clock.now());
+        _resetProgress();
       }
 
       _currentWorkoutContent = xmlContent;
       _releaseWorkoutControl();
 
-      _saveWorkoutState();
+      if (!isResume) _saveWorkoutState(force: true);
       if (!_isDisposed) {
         notifyListeners();
       }
@@ -665,9 +749,31 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
+  void _resetProgress() {
+    _workoutStartTime = null;
+    _isCountingDown = false;
+    progressPosition = 0;
+    actualPowerPoints = {};
+    actualHrPoints = {};
+    actualCadencePoints = {};
+    _powerPointsList.clear();
+    _hrPointsList.clear();
+    _cadencePointsList.clear();
+    _totalDistance = 0;
+    _lastAltitude = 100.0;
+    _totalAscent = 0;
+    _workoutProgressTime = 0;
+    _skippedTime = 0;
+    _lastTrackPointTime = 0;
+    isPlaying = false; // Ensure workout starts in stopped state for fresh loads
+  }
+
   void resetWorkout() {
     if (_currentWorkoutContent != null) {
-      loadWorkout(_currentWorkoutContent!, isResume: false);
+      loadWorkout(
+        _currentWorkoutContent!,
+        automatic: !hasManualWorkoutSelection,
+      );
     }
   }
 
@@ -899,6 +1005,8 @@ class WorkoutController extends ChangeNotifier {
 
     _lastWorkoutStateSave = now;
     await WorkoutStorage.saveWorkoutState(
+      riderId: _riderId,
+      manualSelectionDay: _manualSelectionDay,
       workoutContent: _currentWorkoutContent,
       progressPosition: progressPosition,
       workoutProgressTime: _workoutProgressTime,
@@ -961,7 +1069,7 @@ class WorkoutController extends ChangeNotifier {
   Future<void> updateFTP(double? newValue) async {
     if (newValue != null) {
       ftpValue = newValue;
-      await WorkoutStorage.saveFTP(ftpValue);
+      await WorkoutStorage.saveFTP(ftpValue, riderId: _riderId);
       if (!_isDisposed) {
         notifyListeners();
       }

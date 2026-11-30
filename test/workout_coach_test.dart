@@ -48,6 +48,363 @@ final choices = [
 ];
 
 void main() {
+  test('a weekly training slot rotates through different aerobic formats', () {
+    final names = <String>{};
+    for (var week = 0; week < 7; week++) {
+      final advice = WorkoutCoach.recommend(
+        now: DateTime(2026, 12, 1 + 7 * week, 12),
+        history: [],
+        candidates: [],
+        configuration: const CoachConfiguration(),
+      );
+      expect(advice.candidate!.session, CoachSession.steady);
+      names.add(advice.candidate!.choice.name);
+    }
+    expect(names, hasLength(7));
+  });
+  group('training after a rested Sunday', () {
+    final monday = DateTime(2026, 11, 30, 12);
+    const ambitious = CoachConfiguration(
+      ambition: CoachAmbition.stretch,
+      methodology: CoachMethodology.polarized,
+      principle: CoachPrinciple.progressiveOverload,
+      maxSessionMinutes: 40,
+    );
+    CoachRide logged(int ago, {double tss = 45, bool high = false}) =>
+        CoachRide(
+          id: 'ride-$ago',
+          start: monday.subtract(Duration(days: ago)),
+          seconds: 3600,
+          tss: tss,
+          hasHighIntensityEfforts: high,
+        );
+    // The last four weeks include plenty of threshold work but no VO2 work.
+    final completed = [
+      logged(2),
+      logged(4, tss: 78),
+      logged(6),
+      for (final d in [8, 10, 12, 15, 17, 19, 22, 24, 26]) logged(d, tss: 75),
+    ];
+    CoachAdvice suggest({
+      CoachConfiguration config = ambitious,
+      List<CoachRide>? rides,
+      List<CoachRide> projected = const [],
+      bool incomplete = false,
+      int fatigue = 1,
+    }) => WorkoutCoach.recommend(
+      candidates: const [],
+      now: monday,
+      history: rides ?? completed,
+      configuration: config,
+      incomplete: incomplete,
+      projectedRides: projected,
+      wellness: [
+        CoachWellness(
+          day: DateTime(monday.year, monday.month, monday.day),
+          fitness: 60,
+          fatigueLoad: 52,
+          fatigue: fatigue,
+        ),
+      ],
+    );
+
+    test(
+      'an eligible polarized rider gets actual high intervals after Sunday off',
+      () {
+        final advice = suggest();
+        expect(advice.rest, isFalse);
+        expect(advice.reason, contains('Sunday'));
+        expect(advice.candidate!.session, CoachSession.shortHiit);
+        expect(advice.candidate!.seconds, lessThanOrEqualTo(40 * 60));
+        expect(advice.candidate!.peakIntensity, greaterThanOrEqualTo(1.05));
+        expect(
+          suggest(
+            rides: [
+              for (final r in completed)
+                if (r.id != 'ride-4') r,
+              logged(4, tss: 78, high: true),
+            ],
+          ).candidate!.session,
+          CoachSession.steady,
+        );
+      },
+    );
+
+    test(
+      'aggressive sweet spot and pyramidal plans rotate in a top-end stimulus',
+      () {
+        final aerobicBlock = [
+          for (final d in [2, 4, 6, 8, 10, 12, 15, 18, 21, 24]) logged(d),
+        ];
+        for (final method in [
+          CoachMethodology.sweetSpot,
+          CoachMethodology.pyramidal,
+        ]) {
+          final config = CoachConfiguration(
+            ambition: CoachAmbition.stretch,
+            methodology: method,
+          );
+          expect(
+            suggest(config: config, rides: aerobicBlock).candidate!.session,
+            CoachSession.shortHiit,
+          );
+          expect(
+            suggest(
+              config: config,
+              rides: [...aerobicBlock, logged(16, high: true)],
+            ).candidate!.session,
+            CoachSession.longIntervals,
+          );
+        }
+      },
+    );
+
+    test('longer generated HIIT repeats depend on completed training', () {
+      final tuesday = monday.add(const Duration(days: 1));
+      final previousIntervals = logged(9, high: true);
+      CoachAdvice plan({bool experienced = false, bool forecastOnly = false}) =>
+          WorkoutCoach.recommend(
+            now: tuesday,
+            history: [
+              ...completed,
+              logged(3),
+              if (experienced) previousIntervals,
+            ],
+            projectedRides: [if (forecastOnly) previousIntervals],
+            candidates: [],
+            configuration: ambitious,
+            wellness: [
+              CoachWellness(
+                day: DateTime(tuesday.year, tuesday.month, tuesday.day),
+                fitness: 60,
+                fatigueLoad: 52,
+              ),
+            ],
+          );
+      bool hasLongRepeats(CoachCandidate c) =>
+          c.choice.workout.segments
+              .where((s) => s.minPower >= 1.05 && s.duration == 180)
+              .length >=
+          2;
+      for (final advice in [plan(), plan(forecastOnly: true)]) {
+        expect(advice.candidate!.session, CoachSession.shortHiit);
+        expect(
+          [advice.candidate!, ...advice.alternatives].any(hasLongRepeats),
+          isFalse,
+        );
+      }
+      expect(hasLongRepeats(plan(experienced: true).candidate!), isTrue);
+    });
+
+    test(
+      'availability, incomplete records, workload and recovery can retain Monday rest',
+      () {
+        const pinned = CoachConfiguration(
+          ambition: CoachAmbition.stretch,
+          flexibleMondayRest: false,
+        );
+        final crossesIntoSunday = CoachRide(
+          id: 'late',
+          start: DateTime(2026, 11, 28, 23, 55),
+          seconds: 900,
+          tss: 10,
+        );
+        for (final result in [
+          suggest(config: const CoachConfiguration()),
+          suggest(config: CoachConfiguration.fromJson(pinned.toJson())),
+          suggest(incomplete: true),
+          suggest(rides: []),
+          suggest(fatigue: 4),
+          suggest(rides: [...completed, logged(1)]),
+          suggest(rides: [...completed, crossesIntoSunday]),
+          suggest(projected: [logged(1)]),
+        ]) {
+          expect(result.rest, isTrue);
+          expect(result.candidate, isNull);
+        }
+        final old = ambitious.toJson()..remove('flexibleMondayRest');
+        expect(CoachConfiguration.fromJson(old).flexibleMondayRest, isTrue);
+        (old['weekdayMinutes'] as Map)['2'] = old['preferredDailyMinutes'];
+        expect(CoachConfiguration.fromJson(old).flexibleMondayRest, isTrue);
+        old['weekdayMinutes'] = {'1': 0, '3': 0};
+        expect(CoachConfiguration.fromJson(old).flexibleMondayRest, isFalse);
+      },
+    );
+  });
+  test(
+    'new and legacy plans get the default week while saved time choices survive upgrades',
+    () {
+      final monday = DateTime(2026, 11, 30);
+      List<int?> schedule(CoachConfiguration config) => List.generate(
+        7,
+        (i) => config.preferredMinutesOn(
+          DateTime(monday.year, monday.month, monday.day + i),
+        ),
+      );
+      for (final config in [
+        const CoachConfiguration(),
+        CoachConfiguration.fromLegacyGoal(CoachGoal.endurance),
+        CoachConfiguration.fromJson({'ambition': 'stretch'}),
+      ]) {
+        expect(schedule(config), [0, 45, 45, 45, 45, 90, 90]);
+        expect(
+          WorkoutCoach.recommend(
+            history: [],
+            candidates: [],
+            now: monday,
+            configuration: config,
+          ).rest,
+          isTrue,
+        );
+        expect(config.maxSessionMinutes, isNull);
+      }
+      final saved = CoachConfiguration.fromJson({
+        'maxSessionMinutes': 35,
+        'preferredDailyMinutes': 65,
+      });
+      expect(schedule(saved), List.filled(7, 65));
+      expect(saved.maxSessionMinutes, 35);
+      final cleared = CoachConfiguration.fromJson(
+        const CoachConfiguration(
+          preferredDailyMinutes: null,
+          weekdayMinutes: {},
+        ).toJson(),
+      );
+      expect(schedule(cleared), List.filled(7, null));
+    },
+  );
+  test(
+    'Coach decides on one weekday ignores only the daily preference, including after saving',
+    () {
+      final plan = CoachConfiguration.fromJson(
+        const CoachConfiguration(
+          preferredDailyMinutes: 15,
+          maxSessionMinutes: 30,
+          weekdayMinutes: {DateTime.monday: null, DateTime.tuesday: 0},
+        ).toJson(),
+      );
+      final monday = DateTime(2026, 11, 30, 12);
+      final history = [
+        CoachRide(
+          id: 'morning',
+          start: DateTime(2026, 11, 30, 8),
+          seconds: 15 * 60,
+          tss: 3,
+        ),
+      ];
+      expect(plan.remainingPreferredSeconds(monday, history), isNull);
+      expect(plan.preferredMinutesOn(DateTime(2026, 12, 1)), 0);
+      expect(plan.preferredMinutesOn(DateTime(2026, 12, 2)), 15);
+      expect(
+        plan.calendarTimeNote(monday, history, [35 * 60]),
+        'A scheduled ride exceeds your 30-minute session maximum.',
+      );
+      final advice = WorkoutCoach.recommend(
+        history: history,
+        candidates: [],
+        now: monday,
+        configuration: plan,
+      );
+      expect(advice.rest, isFalse);
+      expect(advice.candidate!.seconds, lessThanOrEqualTo(30 * 60));
+    },
+  );
+
+  test(
+    'daily time can flex for a library match but the session maximum is firm',
+    () {
+      // An easy 32-minute ride is a close load match for a 30-minute preference.
+      final library = candidate('Easy waves from library', .55, 32 * 60);
+      CoachAdvice recommend(int maxMinutes) => WorkoutCoach.recommend(
+        history: [],
+        candidates: [library],
+        now: now,
+        configuration: CoachConfiguration(
+          preferredDailyMinutes: 30,
+          maxSessionMinutes: maxMinutes,
+        ),
+      );
+      expect(recommend(45).candidate?.choice.name, library.choice.name);
+      final shorter = recommend(30);
+      expect(shorter.candidate!.choice.source, 'COACH GENERATED');
+      expect(shorter.candidate!.seconds, lessThanOrEqualTo(1800));
+      expect(shorter.candidate!.peakIntensity, lessThanOrEqualTo(.70));
+      expect(shorter.alternatives.every((c) => c.seconds <= 1800), isTrue);
+    },
+  );
+
+  test(
+    'weekday budgets count completed riding, midnight crossings and explicit rest days',
+    () {
+      final morning = DateTime(2026, 11, 30, 10);
+      final config = CoachConfiguration.fromJson(
+        const CoachConfiguration(
+          preferredDailyMinutes: 60,
+          maxSessionMinutes: 40,
+          weekdayMinutes: {DateTime.monday: 30, DateTime.tuesday: 0},
+        ).toJson(),
+      );
+      expect(config.preferredMinutesOn(morning), 30);
+      expect(config.preferredMinutesOn(DateTime(2026, 12, 2)), 60);
+      final history = [
+        CoachRide(
+          id: 'overnight',
+          start: DateTime(2026, 11, 29, 23, 52),
+          seconds: 20 * 60,
+          tss: 3,
+        ),
+      ];
+      expect(config.remainingPreferredSeconds(morning, history), 18 * 60);
+      CoachAdvice suggest(DateTime day) => WorkoutCoach.recommend(
+        history: history,
+        candidates: [],
+        now: day,
+        configuration: config,
+      );
+      final partial = suggest(morning);
+      expect(partial.candidate!.seconds, lessThanOrEqualTo(18 * 60));
+      history.add(
+        CoachRide(
+          id: 'morning',
+          start: DateTime(2026, 11, 30, 9),
+          seconds: 16 * 60,
+          tss: 4,
+        ),
+      );
+      expect(suggest(morning).rest, isTrue);
+      expect(suggest(DateTime(2026, 12, 1, 9)).reason, contains('rest day'));
+      expect(
+        config.remainingPreferredSeconds(DateTime(2026, 12, 2), history),
+        3600,
+      );
+      final invalid = CoachConfiguration.fromJson({
+        'maxSessionMinutes': -15,
+        'preferredDailyMinutes': '30',
+        'weekdayMinutes': {'0': 5, '1': -10, '2': 0},
+      });
+      expect(invalid.maxSessionMinutes, isNull);
+      expect(invalid.preferredDailyMinutes, isNull);
+      expect(invalid.weekdayMinutes, {DateTime.tuesday: 0});
+    },
+  );
+
+  test(
+    'five-minute maximum still allows a varied ride within time and recovery bounds',
+    () {
+      final advice = WorkoutCoach.recommend(
+        history: baseline(),
+        candidates: choices,
+        now: now,
+        configuration: const CoachConfiguration(
+          methodology: CoachMethodology.polarized,
+          maxSessionMinutes: 5,
+        ),
+      );
+      expect(advice.candidate!.seconds, 300);
+      expect(advice.candidate!.hasVariedMainSet, isTrue);
+      expect(advice.candidate!.session, CoachSession.steady);
+    },
+  );
   test('steady power estimates and ramp profiles use normalized intensity', () {
     expect(normalizedPower(List.filled(3600, 200)), 200);
     expect(
@@ -146,6 +503,21 @@ void main() {
     expect(overUnders.session, CoachSession.longIntervals);
     expect(overUnders.hasVariedMainSet, isTrue);
   });
+
+  test(
+    'repeated four-minute work above threshold counts as high-intensity training',
+    () {
+      final intervals = CoachCandidate.fromChoice(
+        WorkoutLobbyChoice(
+          source: 'YOUR LIBRARY',
+          content:
+              '<workout_file><workout><IntervalsT Repeat="4" OnDuration="240" '
+              'OffDuration="180" OnPower="1.12" OffPower=".55"/></workout></workout_file>',
+        ),
+      );
+      expect(intervals!.session, CoachSession.shortHiit);
+    },
+  );
 
   test(
     'equally suitable workouts rotate by day and stay stable within a day',

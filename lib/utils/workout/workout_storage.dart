@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/rider_profiles.dart';
 import 'workout_painter.dart';
 import 'workout_parser.dart';
 import 'workout_training_load.dart';
@@ -20,14 +20,14 @@ class WorkoutStorage {
   static const String defaultWorkoutName = "Anthony's Mix";
 
   // Save FTP value
-  static Future<void> saveFTP(double value) async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<void> saveFTP(double value, {String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     await prefs.setDouble(_ftpKey, value);
   }
 
   // Load FTP value
-  static Future<double> loadFTP() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<double> loadFTP({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     return prefs.getDouble(_ftpKey) ?? 200.0; // Default FTP value
   }
 
@@ -38,66 +38,63 @@ class WorkoutStorage {
     required double workoutProgressTime,
     required double skippedTime,
     required bool isPlaying,
+    int? manualSelectionDay,
+    String? riderId,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    
-    if (workoutContent != null) {
-      await prefs.setString(_workoutContentKey, workoutContent);
-    }
-    
-    final stateJson = jsonEncode({
-      'progressPosition': progressPosition,
-      'timestamp': DateTime.now().millisecondsSinceEpoch,
-    });
-    
-    await prefs.setString(_workoutStateKey, stateJson);
-    await prefs.setDouble(_workoutProgressTime, workoutProgressTime);
-    await prefs.setDouble(_skippedTimeKey, skippedTime);
-    await prefs.setBool(_isPlayingKey, isPlaying);
-  }
-
-  // Load workout state
-  static Future<Map<String, dynamic>> loadWorkoutState() async {
-    final prefs = await SharedPreferences.getInstance();
-    
-    final workoutContent = prefs.getString(_workoutContentKey);
-    final stateJson = prefs.getString(_workoutStateKey);
-    final workoutProgressTime = prefs.getDouble(_workoutProgressTime) ?? 0;
-    final skippedTime = prefs.getDouble(_skippedTimeKey) ?? 0;
-    final wasPlaying = prefs.getBool(_isPlayingKey) ?? false;
-    
-    double progressPosition = 0.0;
-    
-    if (stateJson != null) {
-      final state = jsonDecode(stateJson) as Map<String, dynamic>;
-      final savedTimestamp = state['timestamp'] as int;
-      final savedProgress = state['progressPosition'] as double;
-      
-      if (wasPlaying) {
-        // Calculate time elapsed since last save
-        final elapsedMillis = DateTime.now().millisecondsSinceEpoch - savedTimestamp;
-        final elapsedMinutes = elapsedMillis / 60000; // Convert to minutes
-        
-        // Adjust progress based on elapsed time
-        progressPosition = savedProgress + (elapsedMinutes / 60); // Assuming workout duration is in seconds
-        progressPosition = progressPosition.clamp(0.0, 1.0);
-      } else {
-        progressPosition = savedProgress;
-      }
-    }
-    
-    return {
-      'workoutContent': workoutContent,
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    // Keep the selection and its ownership in the same write. Calendar and
+    // coach updates may arrive immediately before a rider picks another ride.
+    final snapshot = <String, dynamic>{
+      if (workoutContent != null) ...{
+        'workoutContent': workoutContent,
+        'manualSelectionDay': manualSelectionDay,
+      },
       'progressPosition': progressPosition,
       'workoutProgressTime': workoutProgressTime,
       'skippedTime': skippedTime,
-      'wasPlaying': wasPlaying,
+      'wasPlaying': isPlaying,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
     };
+    if (workoutContent == null) {
+      // A progress-only save retains the previous selection.
+      final previous = prefs.getString(_workoutStateKey);
+      final saved = previous == null ? null : jsonDecode(previous) as Map;
+      snapshot['workoutContent'] =
+          saved?['workoutContent'] ?? prefs.getString(_workoutContentKey);
+      if (saved?.containsKey('manualSelectionDay') == true) {
+        snapshot['manualSelectionDay'] = saved!['manualSelectionDay'];
+      }
+    }
+    await prefs.setString(_workoutStateKey, jsonEncode(snapshot));
+  }
+
+  // Load workout state
+  static Future<Map<String, dynamic>> loadWorkoutState({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    
+    final stateJson = prefs.getString(_workoutStateKey);
+    final state = stateJson == null
+        ? <String, dynamic>{}
+        : jsonDecode(stateJson) as Map<String, dynamic>;
+    // Older builds kept workout content, progress and play state in separate keys.
+    if (!state.containsKey('workoutContent')) {
+      state['workoutContent'] = prefs.getString(_workoutContentKey);
+      state['workoutProgressTime'] = prefs.getDouble(_workoutProgressTime) ?? 0.0;
+      state['skippedTime'] = prefs.getDouble(_skippedTimeKey) ?? 0.0;
+      state['wasPlaying'] = prefs.getBool(_isPlayingKey) ?? false;
+    }
+    double progress = (state['progressPosition'] as num?)?.toDouble() ?? 0;
+    if (state['wasPlaying'] == true && state['timestamp'] is int) {
+      final elapsed = DateTime.now().millisecondsSinceEpoch - (state['timestamp'] as int);
+      progress = (progress + elapsed / Duration.millisecondsPerHour).clamp(0.0, 1.0);
+    }
+    state['progressPosition'] = progress;
+    return state;
   }
 
   // Clear workout state
-  static Future<void> clearWorkoutState() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<void> clearWorkoutState({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     await prefs.remove(_workoutStateKey);
     await prefs.remove(_workoutContentKey);
     await prefs.remove(_workoutProgressTime);
@@ -106,8 +103,8 @@ class WorkoutStorage {
     await prefs.remove(_inProgressFilePathKey);
   }
 
-  static Future<void> saveInProgressFilePath(String? filePath) async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<void> saveInProgressFilePath(String? filePath, {String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     if (filePath == null) {
       await prefs.remove(_inProgressFilePathKey);
     } else {
@@ -115,8 +112,8 @@ class WorkoutStorage {
     }
   }
 
-  static Future<String?> loadInProgressFilePath() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<String?> loadInProgressFilePath({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     return prefs.getString(_inProgressFilePathKey);
   }
 
@@ -126,10 +123,10 @@ class WorkoutStorage {
     required String workoutName,
     required String thumbnailData,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await RiderPreferences.open();
     
     // Get existing workouts
-    final workouts = await getSavedWorkouts();
+    final workouts = await getSavedWorkouts(riderId: prefs.riderId);
     
     // Add new workout
     workouts.add({
@@ -146,17 +143,18 @@ class WorkoutStorage {
   }
 
   static Future<void> saveOrUpdateWorkoutToLibrary({
+    String? riderId,
     required String workoutContent,
     required String workoutName,
     required String thumbnailData,
   }) async {
     if (workoutName == defaultWorkoutName) {
-      await updateWorkoutThumbnail(workoutName, thumbnailData);
+      await updateWorkoutThumbnail(workoutName, thumbnailData, riderId: riderId);
       return;
     }
 
-    final prefs = await SharedPreferences.getInstance();
-    final workouts = await getSavedWorkouts();
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    final workouts = await getSavedWorkouts(riderId: prefs.riderId);
 
     workouts.removeWhere((workout) => workout['name'] == workoutName);
     workouts.add({
@@ -170,8 +168,8 @@ class WorkoutStorage {
   }
 
   // Get list of saved workouts
-  static Future<List<Map<String, dynamic>>> getSavedWorkouts() async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<List<Map<String, dynamic>>> getSavedWorkouts({String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     final workoutsJson = prefs.getString(_savedWorkoutsKey);
     
     List<Map<String, dynamic>> workouts = [];
@@ -209,15 +207,16 @@ class WorkoutStorage {
 
   // Get thumbnail for a workout
   static Future<String?> getWorkoutThumbnail(String workoutName) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await RiderPreferences.open();
     return prefs.getString('$_workoutThumbnailPrefix$workoutName');
   }
 
   static Future<String?> getOrGenerateWorkoutThumbnail({
+    String? riderId,
     required String workoutName,
     required String workoutContent,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await RiderPreferences.open(riderId: riderId);
     final cached = prefs.getString('$_workoutThumbnailPrefix$workoutName');
     if (cached != null && cached != _placeholderThumbnail) {
       return cached;
@@ -257,10 +256,10 @@ class WorkoutStorage {
     // Prevent deletion of default workout
     if (workoutName == defaultWorkoutName) return;
 
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await RiderPreferences.open();
     
     // Get existing workouts
-    final workouts = await getSavedWorkouts();
+    final workouts = await getSavedWorkouts(riderId: prefs.riderId);
     
     // Remove workout with matching name
     workouts.removeWhere((workout) => workout['name'] == workoutName);
@@ -273,8 +272,8 @@ class WorkoutStorage {
   }
 
   // Update thumbnail for a workout
-  static Future<void> updateWorkoutThumbnail(String workoutName, String thumbnailData) async {
-    final prefs = await SharedPreferences.getInstance();
+  static Future<void> updateWorkoutThumbnail(String workoutName, String thumbnailData, {String? riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
     await prefs.setString('$_workoutThumbnailPrefix$workoutName', thumbnailData);
   }
 }

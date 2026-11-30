@@ -1,4 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/rider_profiles.dart';
 import 'ride_map.dart';
 
 class WorkoutExportChoice {
@@ -14,25 +15,40 @@ class WorkoutExportChoice {
   final bool discard;
   final RideMapSettings mapSettings;
 
-  static WorkoutExportChoice loadPreferences(SharedPreferences prefs) =>
-      WorkoutExportChoice(
-        mapSettings: RideMapSettings.load(prefs),
-        uploadToStrava: prefs.getBool('workout_upload_strava') ?? true,
-        uploadToIntervals: prefs.getBool('workout_upload_intervals') ?? true,
-      );
+  static WorkoutExportChoice loadPreferences(
+    SharedPreferences prefs, {
+    String riderId = RiderProfiles.primary,
+  }) => WorkoutExportChoice(
+    mapSettings: RideMapSettings.load(prefs, riderId: riderId),
+    uploadToStrava:
+        prefs.getBool(RiderProfiles.keyFor(riderId, 'workout_upload_strava')) ??
+        true,
+    uploadToIntervals:
+        prefs.getBool(
+          RiderProfiles.keyFor(riderId, 'workout_upload_intervals'),
+        ) ??
+        true,
+  );
 
   Future<void> savePreferences(
     SharedPreferences prefs, {
+    String riderId = RiderProfiles.primary,
     required bool stravaConnected,
     required bool intervalsConnected,
   }) async {
     if (discard) return;
     // A disconnected app keeps its preference for when it is reconnected.
     if (stravaConnected) {
-      await prefs.setBool('workout_upload_strava', uploadToStrava);
+      await prefs.setBool(
+        RiderProfiles.keyFor(riderId, 'workout_upload_strava'),
+        uploadToStrava,
+      );
     }
     if (intervalsConnected) {
-      await prefs.setBool('workout_upload_intervals', uploadToIntervals);
+      await prefs.setBool(
+        RiderProfiles.keyFor(riderId, 'workout_upload_intervals'),
+        uploadToIntervals,
+      );
     }
   }
 }

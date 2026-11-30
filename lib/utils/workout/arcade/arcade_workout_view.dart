@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import '../../../widgets/workout_dialog.dart';
 import '../../../widgets/workout_header_action.dart';
 import '../../../widgets/workout_ftp_dialog.dart';
+import '../../../services/rider_profiles.dart';
+import '../../../widgets/rider_profile_dialog.dart';
+import '../workout_coach_card.dart';
 import '../workout_controller.dart';
 import '../workout_parser.dart';
 import '../workout_profile.dart';
@@ -39,6 +42,7 @@ class ArcadeWorkoutView extends StatefulWidget {
     this.onWorkoutLoaded,
     this.onOpenMenu,
     this.onOpenPip,
+    this.householdRider,
     this.hasDeviceHeader = false,
   });
 
@@ -51,6 +55,7 @@ class ArcadeWorkoutView extends StatefulWidget {
   final VoidCallback? onWorkoutLoaded;
   final Future<void> Function()? onOpenMenu;
   final VoidCallback? onOpenPip;
+  final RiderProfile? householdRider;
   final bool hasDeviceHeader;
 
   @override
@@ -76,6 +81,7 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
   bool _foreground = true;
   bool _dialogOpen = false;
   bool _starting = false;
+  ({ArcadeLobbyWorkout? workout})? _pendingDefault;
   int? _lastSavedStoryVariant;
 
   bool get _showLobby =>
@@ -104,6 +110,55 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
           ),
         ),
       );
+    }
+  }
+
+  void _applyDefault(ArcadeLobbyWorkout? workout) {
+    if (!_showLobby) return;
+    if (_starting) {
+      _pendingDefault = (workout: workout);
+      return;
+    }
+    if (ride.applySuggestedWorkout(workout?.content)) {
+      widget.onWorkoutLoaded?.call();
+    }
+  }
+
+  void _closeCoach(ArcadeLobbyWorkout? workout) =>
+      Navigator.of(context, rootNavigator: true).pop((workout: workout));
+
+  Future<void> _openCoach(Widget card) async {
+    if (_dialogOpen || !_showLobby || _starting) return;
+    final owner = RiderProfiles.changes.value;
+    _dialogOpen = true;
+    _sync();
+    try {
+      final result = await showDialog<({ArcadeLobbyWorkout? workout})>(
+        context: context,
+        builder: (_) => WorkoutDialog(
+          title: const Text('Coach'),
+          icon: Icons.insights,
+          showClose: true,
+          content: card,
+        ),
+      );
+      if (!mounted ||
+          !_showLobby ||
+          _starting ||
+          owner != RiderProfiles.changes.value)
+        return;
+      if (result == null) return;
+      final workout = result.workout;
+      if (workout == null) {
+        widget.onBrowseWorkouts?.call();
+      } else {
+        _selectWorkout(workout);
+      }
+    } finally {
+      if (mounted) {
+        _dialogOpen = false;
+        _sync();
+      }
     }
   }
 
@@ -377,6 +432,9 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
       game.cancelStagedOpening();
       _starting = false;
       if (mounted) {
+        final pending = _pendingDefault;
+        _pendingDefault = null;
+        if (pending != null) _applyDefault(pending.workout);
         _dialogOpen = false;
         _sync();
       }
@@ -604,7 +662,20 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
                   final sideHud = compact && constraints.maxWidth > 550;
                   return Column(
                     children: [
-                      _toolbar(compact, constraints.maxWidth < 650),
+                      if (_showLobby)
+                        WorkoutCoachCard(
+                          ftp: ride.ftpValue,
+                          onDefaultChanged: _applyDefault,
+                          onSelect: _closeCoach,
+                          onBrowse: () => _closeCoach(null),
+                          builder: (_, card) => _toolbar(
+                            compact,
+                            constraints.maxWidth < 650,
+                            coach: card,
+                          ),
+                        )
+                      else
+                        _toolbar(compact, constraints.maxWidth < 650),
                       if (_showLobby)
                         Expanded(
                           child: ArcadeLobby(
@@ -709,9 +780,10 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
     );
   }
 
-  Widget _toolbar(bool compact, bool narrow) {
+  Widget _toolbar(bool compact, bool narrow, {Widget? coach}) {
     // The device header hides only while riding. Keep one visible entry point.
     final inGameNavigation = !widget.hasDeviceHeader || ride.isPlaying;
+    final activeRider = ride.isPlaying ? widget.householdRider : null;
     final title = Tooltip(
       message: 'Journey map',
       child: InkWell(
@@ -733,26 +805,56 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
                   letterSpacing: 2,
                 ),
               ),
-              Text(
-                _showLobby
-                    ? 'EXPLORE SIX WORLDS  ›'
-                    : 'LEVEL ${game.level.number} · ${game.level.title.toUpperCase()}  ›',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Color(game.level.accentArgb),
-                  fontSize: 9,
-                  letterSpacing: .5,
+              if (activeRider != null)
+                Row(
+                  children: [
+                    riderIcon(activeRider.avatar, size: 12),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        '${activeRider.name} · Level ${game.level.number}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(
+                  _showLobby
+                      ? 'EXPLORE SIX WORLDS  ›'
+                      : 'LEVEL ${game.level.number} · ${game.level.title.toUpperCase()}  ›',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(game.level.accentArgb),
+                    fontSize: 9,
+                    letterSpacing: .5,
+                  ),
                 ),
-              ),
             ],
           ),
         ),
       ),
     );
     final actions = <Widget>[
+      if (coach != null)
+        WorkoutHeaderAction(
+          stacked: narrow,
+          label: 'Coach',
+          tooltip: 'Coaching plan and week ahead',
+          icon: Icons.insights,
+          onPressed: () => _openCoach(coach),
+        ),
       if (inGameNavigation && widget.onOpenPip != null)
-        WorkoutHeaderAction.pictureInPicture(stacked: narrow, onPressed: widget.onOpenPip),
+        WorkoutHeaderAction.pictureInPicture(
+          stacked: narrow,
+          onPressed: widget.onOpenPip,
+        ),
       if (inGameNavigation && widget.onOpenMenu != null)
         WorkoutHeaderAction(
           stacked: narrow,
@@ -762,7 +864,7 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
         ),
       WorkoutHeaderAction(
         stacked: narrow,
-        label: 'Rider',
+        label: 'Avatar',
         tooltip: 'Customize rider',
         icon: Icons.checkroom_rounded,
         onPressed: _customizeRider,
