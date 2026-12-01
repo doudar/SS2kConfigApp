@@ -263,34 +263,47 @@ class IntervalsService {
   static Future<Map<String, dynamic>?> getTodaysWorkout({String? riderId}) async =>
       (await getTodaysWorkouts(riderId: riderId)).firstOrNull;
 
-  static Future<List<Map<String, dynamic>>> getTodaysWorkouts({String? riderId}) async {
+  static Future<List<Map<String, dynamic>>> getTodaysWorkouts({
+    String? riderId,
+    bool reportFailure = false,
+  }) async {
     try {
       final tokens = await getStoredTokens(riderId: riderId);
       final token = tokens['accessToken'], athlete = tokens['athleteId'];
       if (token == null || athlete == null || athlete == '0') return [];
       final scope = tokens['scope'];
       if (scope != null && scope.trim().isNotEmpty &&
-          !scope.split(RegExp(r'[,\s]+')).any((s) => s == 'CALENDAR:READ' || s == 'CALENDAR:WRITE')) return [];
+          !scope.split(RegExp(r'[,\s]+')).any((s) => s == 'CALENDAR:READ' || s == 'CALENDAR:WRITE')) {
+        if (reportFailure) throw StateError('Calendar access is unavailable.');
+        return [];
+      }
       final today = DateTime.now().toIso8601String().substring(0, 10);
       final base = '$_baseUrl/athlete/$athlete/events';
       final headers = {'Authorization': 'Bearer $token', 'Accept': 'application/json'};
+      var readCalendar = false;
       for (final url in [
         Uri.parse(base).replace(queryParameters: {'oldest': today, 'newest': today, 'category': 'WORKOUT'}),
         Uri.parse('$base/${today.replaceAll('-', '')}'),
       ]) {
         final response = await http.get(url, headers: headers);
-        if (response.statusCode == 401 || response.statusCode == 403) return [];
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          if (reportFailure && !readCalendar) throw StateError('Calendar access is unavailable.');
+          return [];
+        }
         if (response.statusCode != 200) continue;
         final decoded = jsonDecode(utf8.decode(response.bodyBytes));
         final events = decoded is Map ? decoded['events'] : decoded;
         if (events is! List) continue;
+        readCalendar = true;
         final rides = events.whereType<Map<String, dynamic>>().where((event) {
           final date = event['start_date_local']?.toString();
           return (date == null || date.startsWith(today)) && isRideWorkoutEvent(event);
         }).toList();
         if (rides.isNotEmpty) return rides;
       }
+      if (reportFailure && !readCalendar) throw StateError('Could not read the calendar.');
     } catch (error) {
+      if (reportFailure) rethrow;
       debugPrint('Could not read today’s Intervals.icu calendar: $error');
     }
     return [];

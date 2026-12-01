@@ -388,9 +388,11 @@ class FitFileReader {
   }
 
   static Future<void> deleteActivityMetadata(String fitFilePath) async {
-    final metadataFile = File(_getFitMetadataPath(fitFilePath));
-    if (await metadataFile.exists()) {
-      await metadataFile.delete();
+    for (final path in [_getFitMetadataPath(fitFilePath), '$fitFilePath.execution.json', '$fitFilePath.coach.json']) {
+      final metadataFile = File(path);
+      if (await metadataFile.exists()) {
+        await metadataFile.delete();
+      }
     }
   }
 

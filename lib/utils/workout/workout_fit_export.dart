@@ -25,7 +25,9 @@ class WorkoutFitExport {
         ..altitude = point.elevation
         ..heartRate = point.heartRate
         ..cadence = point.cadence
-        ..power = point.power
+        ..power = point.workoutSecond == null
+            ? point.power
+            : point.measuredWatts
         ..speed = point.speed
         ..distance = distance;
       samples.add(record);

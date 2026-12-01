@@ -39,6 +39,7 @@ class WorkoutStorage {
     required double skippedTime,
     required bool isPlaying,
     int? manualSelectionDay,
+    Map<String, dynamic>? coaching,
     String? riderId,
   }) async {
     final prefs = await RiderPreferences.open(riderId: riderId);
@@ -48,6 +49,7 @@ class WorkoutStorage {
       if (workoutContent != null) ...{
         'workoutContent': workoutContent,
         'manualSelectionDay': manualSelectionDay,
+        if (coaching != null) 'coaching': coaching,
       },
       'progressPosition': progressPosition,
       'workoutProgressTime': workoutProgressTime,
@@ -64,6 +66,7 @@ class WorkoutStorage {
       if (saved?.containsKey('manualSelectionDay') == true) {
         snapshot['manualSelectionDay'] = saved!['manualSelectionDay'];
       }
+      if (saved?['coaching'] != null) snapshot['coaching'] = saved!['coaching'];
     }
     await prefs.setString(_workoutStateKey, jsonEncode(snapshot));
   }

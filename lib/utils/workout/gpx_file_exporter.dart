@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/rider_profiles.dart';
 import 'package:share_plus/share_plus.dart';
@@ -17,6 +18,13 @@ import 'gpx_to_fit.dart';
 import 'workout_coach_repository.dart';
 
 class GpxFileExporter {
+  static Future<void> _saveExecution(String ridePath, Map<String, dynamic> result) async {
+    final path = '$ridePath.execution.json';
+    final staging = File('$path.tmp');
+    await staging.writeAsString(jsonEncode(result), flush: true);
+    await staging.rename(path);
+  }
+
   static Future<String> generateGpxContent(
     String workoutName,
     List<TrackPoint> trackPoints, {
@@ -54,7 +62,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
     <ele>${point.altitude}</ele>
     <time>${time(point)}</time>
     <extensions>
-     <power>${point.power}</power>
+     ${point.power == null ? '' : '<power>${point.power}</power>'}
      <gpxtpx:TrackPointExtension>
       <gpxtpx:hr>${point.heartRate}</gpxtpx:hr>
       <gpxtpx:cad>${point.cadence}</gpxtpx:cad>
@@ -134,7 +142,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
       ),
     );
 
-    if (exportChoice == null) return;
+    if (exportChoice == null || workoutController.riderId != riderId) return;
     if (!exportChoice.discard) {
       await exportChoice.savePreferences(
         prefs,
@@ -154,6 +162,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
       if (!saved) return;
     }
 
+    if (workoutController.riderId != riderId) return;
     await workoutController.clearInProgressFile();
     // Reset workout position to beginning
     workoutController.resetWorkout();
@@ -187,7 +196,6 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
       );
     }
     try {
-      final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-');
       final workoutName = workoutController.workoutName ?? 'Unnamed Workout';
 
       progressMessage.value = 'Generating workout track...';
@@ -205,6 +213,10 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
         }
         return false;
       }
+      if (workoutController.riderId != riderId) return false;
+      // Retry a save against the same file, including after app restart.
+      final timestamp = trackPoints.first.timestamp.toIso8601String().replaceAll(':', '-');
+      final execution = workoutController.coachExecutionFor(trackPoints);
 
       progressMessage.value = 'Saving workout file...';
       final ftp = workoutController.ftpValue;
@@ -233,6 +245,9 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
         if (records.first.positionLat == null) rethrow;
         final gpxFile = File('${workoutsDir.path}/workout_$timestamp.gpx');
         await gpxFile.writeAsString(_gpxContent(workoutName, records));
+        if (execution != null) await _saveExecution(gpxFile.path, execution.toJson());
+        await cacheFallbackGpxRide(gpxFile, records, ftp);
+        WorkoutCoachRepository.invalidateLocal();
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -249,6 +264,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
         }
         return true;
       }
+      if (execution != null) await _saveExecution(fitFilePath, execution.toJson());
       WorkoutCoachRepository.invalidateLocal();
 
       final uploadResults = await uploadWorkoutToApps({
@@ -277,6 +293,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
             return WorkoutSavedDialog(
               filePath: fitFilePath,
               uploadResults: uploadResults,
+              executionSummary: execution?.summary,
             );
           },
         );

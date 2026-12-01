@@ -258,6 +258,7 @@ void main() {
         configuration: preferences,
       );
       WorkoutLobbyChoice? picked;
+      WorkoutLobbyChoice? prescribed;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -265,6 +266,7 @@ void main() {
               child: WorkoutCoachCard(
                 ftp: 250,
                 onSelect: (ride) => picked = ride,
+                onPrescriptionChanged: (ride) => prescribed = ride,
                 onBrowse: () {},
                 load: (_, {bool refreshRemote = false}) async => configData,
                 isConnected: () async => true,
@@ -284,7 +286,7 @@ void main() {
         tester.widget<Text>(notes).data,
         contains('35-minute session maximum'),
       );
-      await tester.tap(find.text('The week ahead'));
+      await tester.tap(find.text('Training calendar'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Today'));
       await tester.pumpAndSettle();
@@ -301,6 +303,7 @@ void main() {
       await tester.tap(loadSecond);
       await tester.pumpAndSettle();
       expect(picked?.content, shorter.content);
+      expect(prescribed?.content, shorter.content);
     },
   );
 
@@ -345,11 +348,15 @@ void main() {
         'intervals_scope': 'CALENDAR:READ',
       });
       var calls = 0;
+      var requestedDays = 7;
       http.Client createClient() => MockClient((request) async {
         calls++;
         expect(request.method, 'GET');
         expect(request.url.queryParameters['oldest'], '2026-11-30');
-        expect(request.url.queryParameters['newest'], '2026-12-06');
+        expect(
+          request.url.queryParameters['newest'],
+          requestedDays == 7 ? '2026-12-06' : '2026-12-30',
+        );
         expect(request.headers['Authorization'], 'Bearer test');
         return http.Response(
           jsonEncode([
@@ -373,6 +380,7 @@ void main() {
         riderId: rider,
         account: 'i42',
         now: day,
+        days: requestedDays,
         createClient: createClient,
         cachedOnly: cachedOnly,
       ).toList();
@@ -395,14 +403,20 @@ void main() {
         hasLength(1),
       );
       expect(calls, 1);
+      requestedDays = 31;
+      await read(RiderProfiles.primary, now.add(const Duration(minutes: 2)));
+      expect(calls, 2);
+      requestedDays = 7;
+      await read(RiderProfiles.primary, now.add(const Duration(minutes: 3)));
+      expect(calls, 2);
       final next = await RiderProfiles.create('Second rider', 1);
       expect(await read(next.active.id, now), isEmpty);
-      expect(calls, 1);
+      expect(calls, 2);
       await RiderProfiles.select(RiderProfiles.primary);
       final prefs = await RiderPreferences.open();
       await prefs.setString('intervals_scope', 'ACTIVITY:READ');
       expect(await read(RiderProfiles.primary, now), isEmpty);
-      expect(calls, 1);
+      expect(calls, 2);
     },
   );
 
@@ -441,7 +455,31 @@ void main() {
       );
       await tester.tap(find.text('Week'));
       await tester.pumpAndSettle();
-      expect(find.text('The week ahead'), findsOneWidget);
+      expect(find.text('Training calendar'), findsOneWidget);
+      IconButton arrow(String label) => tester.widget<IconButton>(
+        find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == label,
+        ),
+      );
+      expect(arrow('Previous week').onPressed, isNull);
+      for (var page = 1; page < 5; page++) {
+        await tester.tap(find.byTooltip('Next week'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Week ${page + 1} of 5'), findsOneWidget);
+        expect(find.text('Today'), findsNothing);
+      }
+      expect(arrow('Next week').onPressed, isNull);
+      expect(find.text('12/30'), findsOneWidget);
+      expect(find.text('12/31'), findsNothing);
+      await tester.tap(find.text('12/30'));
+      await tester.pumpAndSettle();
+      expect(find.text('Wed, Dec 30, 2026'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back to week'));
+      await tester.pumpAndSettle();
+      for (var page = 4; page > 0; page--) {
+        await tester.tap(find.byTooltip('Previous week'));
+        await tester.pumpAndSettle();
+      }
       final profiles = find.byWidgetPredicate(
         (widget) => widget is CustomPaint && widget.painter is WorkoutPainter,
       );
@@ -468,7 +506,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(loadedDay, DateTime(2026, 12, 3));
       expect(loaded!.workout.segments, isNotEmpty);
-      expect(find.text('The week ahead'), findsNothing);
+      expect(find.text('Training calendar'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

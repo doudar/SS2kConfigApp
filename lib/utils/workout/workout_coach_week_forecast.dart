@@ -116,6 +116,7 @@ List<CoachWeekDay> forecastCoachWeek({
   required CoachData data,
   required CoachConfiguration config,
   required CoachAdvice todayAdvice,
+  int weeks = 1,
   int? ftp,
   WorkoutLobbyChoice? todayChoice,
   Map<DateTime, List<WorkoutLobbyChoice>> calendar = const {},
@@ -133,10 +134,13 @@ List<CoachWeekDay> forecastCoachWeek({
         if ((todayChoice ?? todayAdvice.candidate?.choice) case final choice?)
           choice,
       ];
-  final days = List.generate(7, (i) => coachCalendarDate(today, i));
+  RangeError.checkNotNegative(weeks, 'weeks');
+  final days = List.generate(weeks * 7, (i) => coachCalendarDate(today, i));
+  if (days.isEmpty) return [];
   final phases = [for (final day in days) config.phaseOn(day)];
+  final afterForecast = coachCalendarDate(today, days.length);
   final planned = {
-    for (final day in days)
+    for (final day in [...days, afterForecast])
       if (calendar[day]?.isNotEmpty == true)
         day: [for (final choice in calendar[day]!) CoachWeekSession(choice)],
   };
@@ -150,14 +154,15 @@ List<CoachWeekDay> forecastCoachWeek({
     for (var i = 0; i < days.length; i++)
       if (planned.containsKey(days[i]) || phases[i] == CoachPhase.event) i,
   };
-  bool preparationDay(int i) =>
-      i < 6 &&
-      (phases[i + 1] == CoachPhase.event ||
-          (planned[days[i + 1]] ?? const <CoachWeekSession>[]).any(
-            (s) =>
-                s.session == CoachSession.shortHiit ||
-                s.session == CoachSession.longIntervals,
-          ));
+  bool preparationDay(int i) {
+    final tomorrow = coachCalendarDate(today, i + 1);
+    return config.phaseOn(tomorrow) == CoachPhase.event ||
+        (planned[tomorrow] ?? const <CoachWeekSession>[]).any(
+          (s) =>
+              s.session == CoachSession.shortHiit ||
+              s.session == CoachSession.longIntervals,
+        );
+  }
 
   // Use actual riding days, including multiple rides on one day only once.
   final recentDays = <DateTime>{
@@ -181,68 +186,84 @@ List<CoachWeekDay> forecastCoachWeek({
       .map((d) => utcDate(today).difference(utcDate(d)).inDays ~/ 7)
       .toSet()
       .length;
-  final progressiveWeek =
-      config.ambition == CoachAmbition.stretch &&
-      !data.incomplete &&
-      typical >= 3 &&
-      establishedWeeks >= 3 &&
-      phases.every(
-        (p) => const {
-          CoachPhase.normal,
-          CoachPhase.qualityBlock,
-          CoachPhase.earlyIntensity,
-          CoachPhase.enduranceBuild,
-        }.contains(p),
-      );
-  final frequency = config.principle == CoachPrinciple.recoveryFirst
-      ? math.min(typical, 3)
-      : math.min(6, typical + (progressiveWeek ? 1 : 0));
+  void selectWeek(int start) {
+    final end = start + 7;
+    final progressiveWeek =
+        config.ambition == CoachAmbition.stretch &&
+        !data.incomplete &&
+        typical >= 3 &&
+        establishedWeeks >= 3 &&
+        phases
+            .getRange(start, end)
+            .every(
+              (p) => const {
+                CoachPhase.normal,
+                CoachPhase.qualityBlock,
+                CoachPhase.earlyIntensity,
+                CoachPhase.enduranceBuild,
+              }.contains(p),
+            );
+    final frequency = config.principle == CoachPrinciple.recoveryFirst
+        ? math.min(typical, 3)
+        : math.min(6, typical + (progressiveWeek ? 1 : 0));
 
-  // Spread unscheduled rides around calendar commitments; use established
-  // weekday habits to break equally spaced choices. Reserve a weekly rest day.
-  while (selected.length < frequency) {
-    final open = [
-      for (var i = 1; i < 7; i++)
-        if (!selected.contains(i) &&
-            !preparationDay(i) &&
-            available(days[i]) &&
-            !(flexibleMonday(days[i]) && selected.contains(i - 1)) &&
-            !(i < 6 && flexibleMonday(days[i + 1]) && selected.contains(i + 1)))
-          i,
-    ];
-    if (open.isEmpty) break;
-    int score(int i) {
-      final distance = selected.isEmpty
-          ? 1
-          : selected
-                .map((j) => math.min((i - j).abs(), 7 - (i - j).abs()))
-                .reduce(math.min);
-      final habitual = recentDays
-          .where((d) => d.weekday == days[i].weekday)
-          .length;
-      // Among equally spaced days, avoid inserting a third consecutive ride
-      // between two sessions when another day is available.
-      final adjacent = [
-        (i + 6) % 7,
-        (i + 1) % 7,
-      ].where(selected.contains).length;
-      return 100 * distance - 10 * adjacent + habitual;
+    // Spread unscheduled rides around calendar commitments; use established
+    // weekday habits to break equally spaced choices. Reserve a weekly rest day.
+    bool inWeek(int i) => i >= start && i < end;
+    bool reservedOrSelected(int i) {
+      if (i < end) return selected.contains(i);
+      final day = coachCalendarDate(today, i);
+      return planned.containsKey(day) ||
+          config.phaseOn(day) == CoachPhase.event;
     }
 
-    selected.add(open.reduce((a, b) => score(b) > score(a) ? b : a));
+    while (selected.where(inWeek).length < frequency) {
+      final open = [
+        for (var i = math.max(1, start); i < end; i++)
+          if (!selected.contains(i) &&
+              !preparationDay(i) &&
+              available(days[i]) &&
+              !(flexibleMonday(days[i]) && selected.contains(i - 1)) &&
+              !(flexibleMonday(coachCalendarDate(today, i + 1)) &&
+                  reservedOrSelected(i + 1)))
+            i,
+      ];
+      if (open.isEmpty) break;
+      int score(int i) {
+        final nearby = selected.where((j) => j >= start - 7 && j < end);
+        final distance = nearby.isEmpty
+            ? 1
+            : nearby
+                  .map(
+                    (j) => start == 0
+                        ? math.min((i - j).abs(), 7 - (i - j).abs())
+                        : (i - j).abs(),
+                  )
+                  .reduce(math.min);
+        final habitual = recentDays
+            .where((d) => d.weekday == days[i].weekday)
+            .length;
+        // Among equally spaced days, avoid inserting a third consecutive ride
+        // between two sessions when another day is available.
+        final adjacent = [
+          start == 0 ? (i + 6) % 7 : i - 1,
+          start == 0 ? (i + 1) % 7 : i + 1,
+        ].where(reservedOrSelected).length;
+        return 100 * distance - 10 * adjacent + habitual;
+      }
+
+      selected.add(open.reduce((a, b) => score(b) > score(a) ? b : a));
+    }
   }
 
   final result = <CoachWeekDay>[];
   final projected = <CoachRide>[];
-  final usedNames = {
-    for (final sessions in planned.values)
-      for (final session in sessions) session.choice.name,
-  };
   final wellness = data.wellness
       ?.where((row) => row.day == today && row.hasFitness)
       .lastOrNull;
   double? fitness = wellness?.fitness, fatigue = wellness?.fatigueLoad;
   for (var i = 0; i < days.length; i++) {
+    if (i % 7 == 0) selectWeek(i);
     final date = days[i];
     final moment = DateTime(
       date.year,
@@ -286,7 +307,14 @@ List<CoachWeekDay> forecastCoachWeek({
         configuration: config,
         history: history,
         projectedRides: projected,
-        recentWorkoutNames: usedNames,
+        historyAsOf: now,
+        recentWorkoutNames: {
+          for (final day in result.skip(math.max(0, result.length - 7)))
+            for (final session in day.sessions) session.choice.name,
+          for (final day in days.getRange(i, i - i % 7 + 7))
+            for (final session in planned[day] ?? const <CoachWeekSession>[])
+              session.choice.name,
+        },
         includeAlternatives: false,
         powerProfile: data.powerProfile,
         ftp: ftp,
@@ -347,8 +375,8 @@ List<CoachWeekDay> forecastCoachWeek({
       fitness = null;
       fatigue = null;
     }
+    if (sessions.isEmpty && !result.last.eventOnly) selected.remove(i);
     for (final session in sessions) {
-      usedNames.add(session.choice.name);
       projected.add(
         CoachRide(
           id: 'forecast-${date.toIso8601String()}-${projected.length}',

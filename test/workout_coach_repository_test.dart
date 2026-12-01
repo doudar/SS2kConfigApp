@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:fit_tool/fit_tool.dart' show RecordMessage;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -291,6 +292,42 @@ void main() {
   );
 
   test(
+    'a fallback GPX retains the partial result and leaves sparse ride load unknown',
+    () async {
+      final now = DateTime(2026, 11, 30, 10);
+      final folder = Directory('${temp.path}/workouts')..createSync();
+      final gpx = File('${folder.path}/ride.gpx')..writeAsStringSync('<gpx/>');
+      final start = now
+          .subtract(const Duration(days: 1))
+          .millisecondsSinceEpoch;
+      final records = List.generate(
+        61,
+        (i) => RecordMessage()
+          ..timestamp = start + i * 1000
+          ..power = i < 10 ? 200 : null,
+      );
+      await cacheFallbackGpxRide(gpx, records, 200);
+      File('${gpx.path}.execution.json').writeAsStringSync(
+        jsonEncode(
+          const CoachExecutionResult(
+            status: CoachExecutionStatus.partial,
+            completedIntervals: 1,
+            plannedIntervals: 2,
+          ).toJson(),
+        ),
+      );
+      final ride = readCoachHistory({
+        'directory': temp.path,
+        'ftp': 200.0,
+        'now': now.millisecondsSinceEpoch,
+      }).single;
+      expect(ride.seconds, 60);
+      expect(ride.tss, isNull);
+      expect(ride.execution?.completedIntervals, 1);
+    },
+  );
+
+  test(
     'real FIT history is decoded once, excludes in-progress rides, and uses sidecars',
     () async {
       final folder = Directory('${temp.path}/workouts')..createSync();
@@ -314,6 +351,19 @@ void main() {
       final cached = readCoachHistory(args);
       expect(cached.single.tss, first.single.tss);
       expect(cached.single.hasQualityEfforts, first.single.hasQualityEfforts);
+      final executionFile = File('${file.path}.execution.json');
+      expect(cached.single.execution, isNull);
+      executionFile.writeAsStringSync('{');
+      expect(readCoachHistory(args).single.execution, isNull);
+      executionFile.writeAsStringSync(
+        jsonEncode(
+          const CoachExecutionResult(
+            status: CoachExecutionStatus.partial,
+            plannedIntervals: 4,
+            completedIntervals: 3,
+          ).toJson(),
+        ),
+      );
       final sidecar = File('${file.path}.coach.json');
       final summary = jsonDecode(sidecar.readAsStringSync()) as Map;
       expect(summary['power180'], greaterThan(0));
@@ -338,6 +388,7 @@ void main() {
       );
       final merged = WorkoutCoach.mergeRides([intervals, cloud]).single;
       expect(merged.tss, 42);
+      expect(merged.execution?.completedIntervals, 3);
       expect(merged.hasQualityEfforts, isTrue);
       expect(
         readCoachHistory({

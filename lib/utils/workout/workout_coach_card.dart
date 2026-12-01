@@ -11,6 +11,7 @@ import 'workout_coach_week_calendar.dart';
 import 'workout_coach_week_forecast.dart';
 import 'workout_coach_repository.dart';
 import 'workout_lobby_choice.dart';
+import 'workout_rider_welcome.dart';
 import 'workout_painter.dart';
 import 'workout_fitness_trend.dart';
 import 'workout_training_load.dart';
@@ -22,25 +23,42 @@ class WorkoutCoachCard extends StatefulWidget {
     required this.onSelect,
     required this.onBrowse,
     this.onDefaultChanged,
+    this.onPrescriptionChanged,
     this.builder,
+    this.lobbyBuilder,
+    this.onSetupRider,
+    this.riderName,
+    this.randomLibraryWorkout = WorkoutLobbyChoice.randomLibraryWorkout,
     this.load = WorkoutCoachRepository.load,
     this.saveConfiguration = WorkoutCoachRepository.saveConfiguration,
     this.reconnect = IntervalsService.authenticate,
     this.isConnected = IntervalsService.isAuthenticated,
     this.loadToday,
-    this.loadTodaysWorkouts = IntervalsService.getTodaysWorkouts,
+    this.loadTodaysWorkouts = _loadCalendar,
   });
   final double ftp;
   final ValueChanged<WorkoutLobbyChoice> onSelect;
   final VoidCallback onBrowse;
   final ValueChanged<WorkoutLobbyChoice?>? onDefaultChanged;
+  final ValueChanged<WorkoutLobbyChoice?>? onPrescriptionChanged;
   final Widget Function(BuildContext, Widget card)? builder;
+  final Widget Function(BuildContext, Widget card, bool setupFirst)?
+  lobbyBuilder;
+  final VoidCallback? onSetupRider;
+  final String? riderName;
+  final Future<WorkoutLobbyChoice?> Function({
+    required String riderId,
+    required DateTime day,
+  })
+  randomLibraryWorkout;
   final Future<CoachData> Function(double, {bool refreshRemote}) load;
   final Future<void> Function(CoachConfiguration) saveConfiguration;
   final Future<void> Function(BuildContext) reconnect;
   final Future<bool> Function() isConnected;
   final Future<Map<String, dynamic>?> Function()? loadToday;
   final Future<List<Map<String, dynamic>>> Function() loadTodaysWorkouts;
+  static Future<List<Map<String, dynamic>>> _loadCalendar() =>
+      IntervalsService.getTodaysWorkouts(reportFailure: true);
   @override
   State<WorkoutCoachCard> createState() => _WorkoutCoachCardState();
 }
@@ -50,6 +68,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
   CoachData? _data;
   CoachAdvice? _advice;
   List<WorkoutLobbyChoice> _todayChoices = const [];
+  (DateTime, String)? _selectedCalendarWorkout;
   List<int> _todayDurations = const [];
   List<CoachRide> _history = const [];
   int _todayRevision = 0;
@@ -63,7 +82,13 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
   int _revision = 0;
   Timer? _dayTimer;
   DateTime? _calendarDay, _adviceDay;
+  bool? _emptyHistory;
+  bool _calendarFailed = false;
+  (String, DateTime)? _libraryKey;
+  bool _libraryReady = false;
+  WorkoutLobbyChoice? _libraryChoice;
   (DateTime, String?)? _reportedDefault;
+  (DateTime, String?)? _reportedPrescription;
   final _viewRevision = ValueNotifier(0);
   bool _updateQueued = false;
 
@@ -77,9 +102,45 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     return advice?.candidate;
   }
 
+  WorkoutLobbyChoice? get _plannedChoice =>
+      _todayChoices
+          .where(
+            (choice) =>
+                _selectedCalendarWorkout == (_calendarDay, choice.content),
+          )
+          .firstOrNull ??
+      _todayChoices.firstOrNull;
+
   WorkoutLobbyChoice? get _choice =>
-      _todayChoices.firstOrNull ??
-      (_advice?.rest == true ? null : _candidate?.choice);
+      _plannedChoice ?? (_advice?.rest == true ? null : _candidate?.choice);
+
+  bool get _waitingForRiderData =>
+      widget.onSetupRider != null &&
+      _todayChoices.isEmpty &&
+      (_emptyHistory == null ||
+          (_emptyHistory == true &&
+              _calendarDay != DateUtils.dateOnly(DateTime.now())));
+
+  bool get _setupFirst =>
+      widget.onSetupRider != null &&
+      _emptyHistory == true &&
+      !_calendarFailed &&
+      _calendarDay == DateUtils.dateOnly(DateTime.now()) &&
+      _todayChoices.isEmpty;
+
+  Future<void> _loadLibraryChoice((String, DateTime) key) async {
+    WorkoutLobbyChoice? choice;
+    try {
+      choice = await widget.randomLibraryWorkout(riderId: key.$1, day: key.$2);
+    } catch (_) {
+      // The library and explicit Free Ride options stay available.
+    }
+    if (!mounted || _libraryKey != key) return;
+    _update(() {
+      _libraryReady = true;
+      _libraryChoice = choice;
+    });
+  }
 
   // A coach dialog may be on a separate route from the lobby. Notify both
   // from the same resolved state, including when the card itself is hidden.
@@ -97,11 +158,29 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
 
   void _reportDefault() {
     final callback = widget.onDefaultChanged;
-    if (callback == null) return;
+    if (_waitingForRiderData) return;
     final day = DateUtils.dateOnly(DateTime.now());
     if (_calendarDay != day || (_todayChoices.isEmpty && _adviceDay != day))
       return;
-    final choice = _choice;
+    var choice = _choice;
+    final prescribed = _setupFirst ? null : choice;
+    final prescription = (day, prescribed?.content);
+    if (_reportedPrescription != prescription) {
+      _reportedPrescription = prescription;
+      widget.onPrescriptionChanged?.call(prescribed);
+    }
+    if (callback == null) return;
+    if (_setupFirst) {
+      final key = (_data!.riderId, day);
+      if (_libraryKey != key) {
+        _libraryKey = key;
+        _libraryReady = false;
+        _libraryChoice = null;
+        unawaited(_loadLibraryChoice(key));
+      }
+      if (!_libraryReady) return;
+      choice = _libraryChoice;
+    }
     final selection = (day, choice?.content);
     if (_reportedDefault == selection) return;
     _reportedDefault = selection;
@@ -121,11 +200,15 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
 
   Future<void> _accountChanged() async {
     ++_revision;
+    _selectedCalendarWorkout = null;
+    _reportedPrescription = null;
+    widget.onPrescriptionChanged?.call(null);
     unawaited(_refreshToday());
     _update(() {
       _adviceDay = null;
       _failed = false;
       _data = null;
+      _emptyHistory = null;
       _advice = null;
       _alternativeContent = null;
     });
@@ -154,6 +237,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
     // Never leave a previous date/account's plan actionable during a refresh.
     _update(() {
       _calendarDay = null;
+      _calendarFailed = false;
       _todayChoices = const [];
       _todayDurations = const [];
     });
@@ -195,8 +279,11 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
       });
     } catch (_) {
       // Keep the local recommendation usable if today's plan is unavailable.
-      if (mounted && revision == _todayRevision && _connected == null) {
-        _update(() => _connected = false);
+      if (mounted && revision == _todayRevision) {
+        _update(() {
+          _calendarFailed = true;
+          _connected ??= false;
+        });
       }
     } finally {
       if (mounted && revision == _todayRevision)
@@ -232,12 +319,21 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
       if (!mounted || revision != _revision) return;
       _update(() {
         _updateAdvice(local);
+        if (local.hasRiderData) _emptyHistory = false;
         _failed = false;
       });
       final refreshed = await widget.load(widget.ftp, refreshRemote: true);
       if (!mounted || revision != _revision) return;
-      _update(() => _updateAdvice(refreshed));
+      _update(() {
+        _updateAdvice(refreshed);
+        _emptyHistory =
+            !refreshed.hasRiderData &&
+            !refreshed.incomplete &&
+            !refreshed.needsReconnect;
+      });
     } catch (_) {
+      if (mounted && revision == _revision)
+        _update(() => _emptyHistory = false);
       final today = DateUtils.dateOnly(DateTime.now());
       if (mounted &&
           revision == _revision &&
@@ -302,8 +398,15 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
   void didUpdateWidget(covariant WorkoutCoachCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.ftp != widget.ftp) unawaited(_refresh());
-    if (oldWidget.onDefaultChanged == null && widget.onDefaultChanged != null) {
-      _update(() => _reportedDefault = null);
+    if ((oldWidget.onDefaultChanged == null &&
+            widget.onDefaultChanged != null) ||
+        (oldWidget.onPrescriptionChanged == null &&
+            widget.onPrescriptionChanged != null) ||
+        (oldWidget.onSetupRider == null) != (widget.onSetupRider == null)) {
+      _update(() {
+        _reportedDefault = null;
+        _reportedPrescription = null;
+      });
     }
   }
 
@@ -399,10 +502,35 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
       listenable: _viewRevision,
       builder: (context, _) => _buildCard(context),
     );
+    final lobbyBuilder = widget.lobbyBuilder;
+    if (lobbyBuilder != null) {
+      return ListenableBuilder(
+        listenable: _viewRevision,
+        builder: (context, _) => lobbyBuilder(context, card, _setupFirst),
+      );
+    }
     return widget.builder?.call(context, card) ?? card;
   }
 
   Widget _buildCard(BuildContext context) {
+    if (_waitingForRiderData) {
+      return const Padding(
+        padding: EdgeInsets.all(20),
+        child: Text('Checking this rider’s training data…'),
+      );
+    }
+    if (_setupFirst) {
+      return WorkoutRiderWelcome(
+        riderName: widget.riderName,
+        onSetupRider: widget.onSetupRider!,
+        connected: _connected == true,
+        onIntervals: _refreshingIntervals || _reconnecting
+            ? null
+            : _connected == true
+            ? _refreshIntervals
+            : _reconnect,
+      );
+    }
     const accent = Color(0xff8abaff);
     const muted = Color(0xffb7c8dd);
     final data = _data;
@@ -425,7 +553,7 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
       ...?advice?.alternatives,
     ];
     final candidate = _candidate;
-    final planned = _todayChoices.firstOrNull;
+    final planned = _plannedChoice;
     final choice = _choice;
     final plannedSeconds = _todayDurations.firstOrNull;
     final timeNote = planned == null
@@ -499,10 +627,24 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
                         todayChoice: choice,
                         todayCalendar: _todayChoices,
                         ftp: widget.ftp.round(),
-                        onLoad: (_, ride) => widget.onSelect(ride),
+                        onLoad: (day, ride) {
+                          if (day == _calendarDay &&
+                              _todayChoices.any(
+                                (c) => c.content == ride.content,
+                              )) {
+                            _update(
+                              () => _selectedCalendarWorkout = (
+                                day,
+                                ride.content,
+                              ),
+                            );
+                            _reportDefault();
+                          }
+                          widget.onSelect(ride);
+                        },
                       ),
                 icon: const Icon(Icons.calendar_view_week_outlined, size: 18),
-                label: const Text('The week ahead'),
+                label: const Text('Training calendar'),
               ),
             ],
           ),

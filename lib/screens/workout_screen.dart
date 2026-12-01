@@ -611,6 +611,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               key: ValueKey(rider.id),
               hasDeviceHeader: true,
               householdRider: rider,
+              onSetupRider: _chooseRider,
               controller: _workoutController,
               deviceData: deviceData,
               session: _arcadeSession,
@@ -707,7 +708,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     if (_showWorkoutLobby) {
       return WorkoutLobby(
         key: ValueKey(_household!.active.id),
-        onSetupRider: _household!.needsSetup ? _chooseRider : null,
+        onSetupRider: _chooseRider,
+        riderName: _household!.active.name,
+        needsRiderSetup: _household!.needsSetup,
         name: _workoutController.workoutName ?? 'Your workout',
         segments: _workoutController.segments,
         endless: _workoutController.isUnlimitedFreeRide,
@@ -720,6 +723,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         },
         onSelect: _selectLobbyWorkout,
         automaticSelection: !_workoutController.hasManualWorkoutSelection,
+        onPrescriptionChanged: (choice) {
+          if (!_switchingRider && !_startingWorkout && _showWorkoutLobby) {
+            _workoutController.setCoachPrescription(choice?.content);
+          }
+        },
         onDefaultChanged: (choice) {
           if (!_showWorkoutLobby || _startingWorkout || _switchingRider) return;
           if (_workoutController.applySuggestedWorkout(choice?.content)) {

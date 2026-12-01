@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/intervals_service.dart';
@@ -33,11 +34,21 @@ Future<void> showCoachWeekAhead(
       connection == IntervalsService.connectionChanges.value;
   if (!context.mounted || !current()) return;
   final day = now ?? DateTime.now();
+  // Use civil dates so DST and short months do not shorten the last page.
+  final lastDay = DateTime.utc(
+    day.year,
+    day.month + 1,
+    math.min(day.day, DateTime.utc(day.year, day.month + 2, 0).day),
+  );
+  final horizon =
+      lastDay.difference(DateTime.utc(day.year, day.month, day.day)).inDays + 1;
   final pick = await showDialog<_Pick>(
     context: context,
     builder: (_) => _CoachWeek(
-      forecast: (calendar) => forecastCoachWeek(
+      horizon: horizon,
+      forecast: (calendar, weeks) => forecastCoachWeek(
         now: day,
+        weeks: weeks,
         data: data,
         config: config,
         todayAdvice: todayAdvice,
@@ -52,6 +63,7 @@ Future<void> showCoachWeekAhead(
         riderId: rider,
         account: data.account,
         now: day,
+        days: horizon,
       ),
     ),
   );
@@ -60,8 +72,13 @@ Future<void> showCoachWeekAhead(
 }
 
 class _CoachWeek extends StatefulWidget {
-  const _CoachWeek({required this.forecast, required this.calendar});
-  final List<CoachWeekDay> Function(WeekCalendar) forecast;
+  const _CoachWeek({
+    required this.forecast,
+    required this.calendar,
+    required this.horizon,
+  });
+  final int horizon;
+  final List<CoachWeekDay> Function(WeekCalendar, int weeks) forecast;
   final Stream<WeekCalendar> calendar;
   @override
   State<_CoachWeek> createState() => _CoachWeekState();
@@ -71,13 +88,19 @@ class _CoachWeekState extends State<_CoachWeek> {
   late List<CoachWeekDay> _days;
   late final StreamSubscription<WeekCalendar> _subscription;
   int? _selected;
+  int _week = 0;
+  WeekCalendar _calendar = {};
 
   @override
   void initState() {
     super.initState();
-    _days = widget.forecast({});
+    _days = widget.forecast(_calendar, 1);
     _subscription = widget.calendar.listen((calendar) {
-      if (mounted) setState(() => _days = widget.forecast(calendar));
+      if (mounted)
+        setState(() {
+          _calendar = calendar;
+          _days = widget.forecast(_calendar, _week + 1);
+        });
     });
     RiderProfiles.changes.addListener(_close);
     IntervalsService.connectionChanges.addListener(_close);
@@ -86,6 +109,16 @@ class _CoachWeekState extends State<_CoachWeek> {
   void _close() {
     if (mounted && ModalRoute.of(context)?.isCurrent == true)
       Navigator.of(context).pop();
+  }
+
+  void _changeWeek(int week) {
+    setState(() {
+      _week = week;
+      if (_days.length < (week + 1) * 7) {
+        _days = widget.forecast(_calendar, week + 1);
+      }
+      _selected = null;
+    });
   }
 
   @override
@@ -102,18 +135,28 @@ class _CoachWeekState extends State<_CoachWeek> {
     final day = index == null ? null : _days[index];
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final sessions = _days.expand((d) => d.sessions);
+    final week = _days.sublist(
+      _week * 7,
+      math.min((_week + 1) * 7, widget.horizon),
+    );
+    final pageCount = (widget.horizon / 7).ceil();
+    final labelDate =
+        week.first.date.year != week.last.date.year ||
+            week.last.date.year != _days.first.date.year
+        ? DateFormat.yMMMd()
+        : DateFormat.MMMd();
+    final sessions = week.expand((d) => d.sessions);
     final minutes = (sessions.fold<int>(0, (sum, s) => sum + s.seconds) / 60)
         .round();
     final hrs = minutes ~/ 60;
     final duration = hrs == 0
         ? '$minutes min'
         : ['${hrs}h', if (minutes % 60 > 0) '${minutes % 60}m'].join(' ');
-    final rest = _days.where((d) => d.sessions.isEmpty && !d.eventOnly).length;
+    final rest = week.where((d) => d.sessions.isEmpty && !d.eventOnly).length;
     final summary = [
       '${sessions.length} ${sessions.length == 1 ? 'ride' : 'rides'}',
       if (sessions.isNotEmpty) duration,
-      if (_days.any((d) => d.eventOnly)) '1 event',
+      if (week.any((d) => d.eventOnly)) '1 event',
       '$rest rest ${rest == 1 ? 'day' : 'days'}',
     ].join(' · ');
     return Dialog(
@@ -137,8 +180,8 @@ class _CoachWeekState extends State<_CoachWeek> {
                   Expanded(
                     child: Text(
                       day == null
-                          ? 'The week ahead'
-                          : DateFormat('EEEE, MMM d').format(day.date),
+                          ? 'Training calendar'
+                          : DateFormat('EEE, MMM d, y').format(day.date),
                       style: theme.textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.bold,
                       ),
@@ -153,7 +196,7 @@ class _CoachWeekState extends State<_CoachWeek> {
                   IconButton(
                     onPressed: _close,
                     icon: const Icon(Icons.close),
-                    tooltip: 'Close week',
+                    tooltip: 'Close calendar',
                   ),
                 ],
               ),
@@ -163,6 +206,33 @@ class _CoachWeekState extends State<_CoachWeek> {
                       ? Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            Row(
+                              children: [
+                                IconButton(
+                                  tooltip: 'Previous week',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: _week == 0
+                                      ? null
+                                      : () => _changeWeek(_week - 1),
+                                  icon: const Icon(Icons.chevron_left),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    '${labelDate.format(week.first.date)} – ${labelDate.format(week.last.date)}',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Next week',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: _week + 1 == pageCount
+                                      ? null
+                                      : () => _changeWeek(_week + 1),
+                                  icon: const Icon(Icons.chevron_right),
+                                ),
+                              ],
+                            ),
                             Text(
                               summary,
                               style: theme.textTheme.titleSmall?.copyWith(
@@ -171,7 +241,15 @@ class _CoachWeekState extends State<_CoachWeek> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'The forecast updates as you ride.',
+                              [
+                                'Week ${_week + 1} of $pageCount',
+                                ...week
+                                    .map((d) => d.phase)
+                                    .toSet()
+                                    .where((p) => p != CoachPhase.normal)
+                                    .map((p) => p.label),
+                                'Updates as you ride',
+                              ].join(' · '),
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: colors.onSurfaceVariant,
                               ),
@@ -189,10 +267,10 @@ class _CoachWeekState extends State<_CoachWeek> {
                                   spacing: 8,
                                   runSpacing: 4,
                                   children: [
-                                    for (var i = 0; i < _days.length; i++)
+                                    for (var i = 0; i < week.length; i++)
                                       SizedBox(
                                         width: width,
-                                        child: _dayTile(_days[i], i),
+                                        child: _dayTile(week[i], _week * 7 + i),
                                       ),
                                   ],
                                 );
@@ -277,7 +355,7 @@ class _CoachWeekState extends State<_CoachWeek> {
                         children: [
                           Text(
                             first?.choice.name ?? day.emptyDayTitle,
-                            maxLines: 2,
+                            maxLines: bounds.maxWidth < 300 ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall?.copyWith(
                               color: first == null

@@ -21,6 +21,7 @@ CoachCandidate? generateCoachWorkout({
   required double maxTss,
   required int variation,
   bool sweetSpot = false,
+  int? maxIntervalSeconds,
 }) {
   if (!targetTss.isFinite ||
       targetTss <= 0 ||
@@ -34,6 +35,15 @@ CoachCandidate? generateCoachWorkout({
     return null;
   }
   final variant = variation % _coachVariantCount(session);
+  if (maxIntervalSeconds != null) {
+    final minWork = switch (session) {
+      CoachSession.steady => 0,
+      CoachSession.longIntervals => 600,
+      CoachSession.shortHiit when variant == _threeMinuteHiitVariant => 360,
+      CoachSession.shortHiit => 180,
+    };
+    if (maxIntervalSeconds < minWork) return null;
+  }
   final minSeconds = switch (session) {
     CoachSession.steady => 300,
     CoachSession.longIntervals => 1260,
@@ -58,7 +68,15 @@ CoachCandidate? generateCoachWorkout({
   // Re-estimate against the same 30-second power model that scores the
   // library. A small final power adjustment accounts for integer step lengths.
   for (var attempt = 0; attempt < 3; attempt++) {
-    steps = _coachSteps(goal, session, easy, variant, seconds, sweetSpot);
+    steps = _coachSteps(
+      goal,
+      session,
+      easy,
+      variant,
+      seconds,
+      sweetSpot,
+      maxIntervalSeconds,
+    );
     final load = WorkoutTrainingLoad.estimate(steps)!;
     final peak = steps.map((s) => s.maxPower).reduce(math.max);
     final peakLimit = sweetSpot && session == CoachSession.longIntervals
@@ -131,6 +149,8 @@ CoachCandidate? generateCoachWorkout({
       !candidate.hasVariedMainSet ||
       candidate.intensity > maxIntensity ||
       candidate.peakIntensity > maxPeak ||
+      (maxIntervalSeconds != null &&
+          candidate.intervalWorkSeconds > maxIntervalSeconds) ||
       candidate.tss > maxTss)
     return null;
   return candidate;
@@ -282,6 +302,7 @@ List<WorkoutSegment> _coachSteps(
   int variant,
   int seconds,
   bool sweetSpot,
+  int? maxIntervalSeconds,
 ) {
   final quality = session != CoachSession.steady;
   final warmup = quality
@@ -399,11 +420,17 @@ List<WorkoutSegment> _coachSteps(
           ], 1);
       }
     case CoachSession.longIntervals:
-      final count = (main / [840, 960, 1080, 960][variant]).ceil().clamp(2, 5);
+      final maxCount = maxIntervalSeconds == null
+          ? 5
+          : (maxIntervalSeconds ~/ 300).clamp(2, 5);
+      final count = (main / [840, 960, 1080, 960][variant]).ceil().clamp(
+        2,
+        maxCount,
+      );
       final recovery = (main * .2 ~/ (count - 1)).clamp(120, 240);
       final available = main - recovery * (count - 1);
       final work = math.min(
-        available,
+        math.min(available, maxIntervalSeconds ?? available),
         count * (goal == CoachGoal.performance ? 600 : 720),
       );
       final leadIn = available - work;
@@ -445,9 +472,21 @@ List<WorkoutSegment> _coachSteps(
         const reset = 120;
         // Each set has one fewer float than effort. Reserve the full reset
         // between sets before deciding how many 30-second repeats will fit.
-        final sets = ((main + reset) ~/ (6 * 60 - 30 + reset)).clamp(2, 6);
+        final maxSets = maxIntervalSeconds == null
+            ? 6
+            : (maxIntervalSeconds ~/ 90).clamp(2, 6);
+        final sets = ((main + reset) ~/ (6 * 60 - 30 + reset)).clamp(
+          2,
+          maxSets,
+        );
         final setSeconds = main - (sets - 1) * reset;
-        final repeats = ((setSeconds + 30 * sets) ~/ (60 * sets)).clamp(3, 6);
+        final maxRepeats = maxIntervalSeconds == null
+            ? 6
+            : (maxIntervalSeconds ~/ (sets * 30)).clamp(3, 6);
+        final repeats = ((setSeconds + 30 * sets) ~/ (60 * sets)).clamp(
+          3,
+          maxRepeats,
+        );
         final extra = setSeconds - sets * (60 * repeats - 30);
         aerobic(extra ~/ 2);
         for (var set = 0; set < sets; set++) {
@@ -462,7 +501,10 @@ List<WorkoutSegment> _coachSteps(
       }
       final on = [60, 40, 90, 180][variant];
       final off = [60, 40, 75, 180][variant];
-      final count = ((main + off) ~/ (on + off)).clamp(2, 1080 ~/ on);
+      final count = ((main + off) ~/ (on + off)).clamp(
+        2,
+        math.min(1080, maxIntervalSeconds ?? 1080) ~/ on,
+      );
       // Longer sessions add aerobic work around the sets. The hard dose tops
       // out at 18 minutes and every fourth repeat has a longer reset if time allows.
       final spare = main - count * on - (count - 1) * off;

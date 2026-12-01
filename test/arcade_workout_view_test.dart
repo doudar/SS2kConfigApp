@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/services/rider_profiles.dart';
+import 'package:ss2kconfigapp/widgets/workout_dialog.dart';
 import 'package:ss2kconfigapp/utils/device_data.dart';
 import 'package:ss2kconfigapp/utils/workout/arcade/arcade_session.dart';
 import 'package:ss2kconfigapp/utils/workout/arcade/arcade_drones.dart';
@@ -79,6 +81,7 @@ void main() {
       data.setWorkoutTargetPower(240);
       var exits = 0;
       var browses = 0;
+      var riderSetups = 0;
       addTearDown(() async {
         controller.removeListener(syncRoad);
         controller.cleanup();
@@ -112,6 +115,8 @@ void main() {
                   onStop: () {},
                   onExit: () => exits++,
                   onBrowseWorkouts: () => browses++,
+                  householdRider: const RiderProfile('primary', 'Duke', 0),
+                  onSetupRider: size.width == 844 ? () => riderSetups++ : null,
                   onOpenMenu: () => showDialog<void>(
                     context: key.currentContext!,
                     builder: (context) => AlertDialog(
@@ -150,8 +155,19 @@ void main() {
         // A late calendar refresh must preserve the rider's explicit choice.
         coach.onDefaultChanged!(scheduled);
         expect(controller.workoutName, 'Crank Quest');
+        if (size.width == 844) {
+          expect(coach.riderName, 'Duke');
+          await tester.tap(find.byTooltip('Coaching plan and training calendar'));
+          await tester.pump(const Duration(milliseconds: 350));
+          coach.onSetupRider!();
+          await tester.pumpAndSettle();
+          expect(riderSetups, 1);
+          expect(find.text('START QUEST'), findsOneWidget);
+          expect(find.byType(WorkoutDialog), findsNothing);
+          expect(controller.workoutName, 'Crank Quest');
+        }
         if (size.width == 390) {
-          await tester.tap(find.byTooltip('Coaching plan and week ahead'));
+          await tester.tap(find.byTooltip('Coaching plan and training calendar'));
           await tester.pump(const Duration(milliseconds: 350));
           expect(
             find.byKey(const ValueKey('workout-coach-card')),
