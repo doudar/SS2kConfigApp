@@ -16,6 +16,7 @@ void main() {
         fixtures.candidate('Easy C', .6, 2040),
         fixtures.candidate('Too long', .6, 2700),
         fixtures.candidate('Too intense', .7, 1400),
+        fixtures.candidate('Flat exact load', .6, 2000, varied: false),
       ];
       for (var day = 0; day < 7; day++) {
         final advice = WorkoutCoach.recommend(
@@ -24,6 +25,8 @@ void main() {
           now: fixtures.now.add(Duration(days: day)),
         );
         final original = advice.candidate!;
+        expect(original.hasVariedMainSet, isTrue);
+        expect(original.choice.source, 'BUILT-IN');
         expect(advice.alternatives, isNotEmpty);
         final contents = {original.choice.content};
         for (final alternative in advice.alternatives) {
@@ -32,6 +35,7 @@ void main() {
             inInclusiveRange(original.tss * .9, original.tss * 1.1),
           );
           expect(alternative.session, original.session);
+          expect(alternative.hasVariedMainSet, isTrue);
           expect(alternative.intensity, lessThanOrEqualTo(.65));
           expect(alternative.choice.name, isNot('Too long'));
           expect(contents.add(alternative.choice.content), isTrue);
@@ -60,6 +64,7 @@ void main() {
         fixtures.candidate('An easy workout with a long name C', .6, 2000),
       ];
       WorkoutLobbyChoice? loaded;
+      WorkoutLobbyChoice? suggested;
       var loads = 0;
       Widget app(double ftp) => MaterialApp(
         home: MediaQuery(
@@ -69,13 +74,20 @@ void main() {
               child: WorkoutCoachCard(
                 ftp: ftp,
                 isConnected: () async => false,
+                onDefaultChanged: (choice) => suggested = choice,
                 onSelect: (choice) {
                   loaded = choice;
                   loads++;
                 },
                 onBrowse: () {},
-                load: (_, {bool refreshRemote = false}) async =>
-                    CoachData(history: [], candidates: choices),
+                load: (_, {bool refreshRemote = false}) async => CoachData(
+                  history: [],
+                  candidates: choices,
+                  configuration: const CoachConfiguration(
+                    preferredDailyMinutes: null,
+                    weekdayMinutes: {},
+                  ),
+                ),
               ),
             ),
           ),
@@ -96,6 +108,7 @@ void main() {
         await tester.pumpAndSettle();
         seen.add(displayed());
         expect(loads, 0);
+        expect(suggested?.name, displayed());
       }
       expect(seen.length, 3);
       expect(displayed(), original);
@@ -112,7 +125,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Replacement'), findsOneWidget);
       expect(find.text(switched), findsNothing);
-      expect(tester.widget<IconButton>(switcher).onPressed, isNull);
+      expect(tester.widget<IconButton>(switcher).onPressed, isNotNull);
+      await tester.ensureVisible(switcher);
+      await tester.tap(switcher);
+      await tester.pumpAndSettle();
+      expect(find.text('Replacement'), findsNothing);
+      expect(find.textContaining('COACH GENERATED'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

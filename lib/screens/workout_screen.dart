@@ -27,6 +27,8 @@ import '../utils/workout/workout_controls.dart';
 import '../utils/workout/workout_summary.dart';
 import '../widgets/ss2k_app_bar.dart';
 import '../widgets/workout_header_action.dart';
+import '../widgets/rider_profile_dialog.dart';
+import '../services/rider_profiles.dart';
 import '../widgets/workout_menu.dart';
 import '../utils/workout/arcade/arcade_session.dart';
 import '../utils/workout/arcade/arcade_workout_view.dart';
@@ -46,7 +48,56 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     with TickerProviderStateMixin {
   String? _workoutName;
   bool _arcadeMode = false;
+  RiderHousehold? _household;
+  bool _switchingRider = false, _riderLoadFailed = false;
   late bool _ridePlaying;
+
+  bool get _canSwitchRider =>
+      !_startingWorkout &&
+      !_completionPending &&
+      !_workoutController.isPlaying &&
+      _workoutController.workoutProgressSeconds == 0 &&
+      !_switchingRider;
+
+  Future<void> _loadHousehold() async {
+    try {
+      await _workoutController.switchRider();
+      final household = await RiderProfiles.load();
+      if (!mounted) return;
+      if (mounted)
+        setState(() {
+          _household = household;
+          _workoutName = _workoutController.workoutName;
+          _riderLoadFailed = false;
+        });
+    } catch (_) {
+      if (mounted)
+        setState(() {
+          _household = null;
+          _riderLoadFailed = true;
+        });
+    }
+  }
+
+  Future<void> _chooseRider() async {
+    final previous = _household;
+    if (previous == null || !_canSwitchRider) return;
+    final next = await showRiderProfiles(context, previous);
+    if (!mounted || next == null) return;
+    if (next.active.id == previous.active.id) {
+      setState(() => _household = next);
+      return;
+    }
+    setState(() => _switchingRider = true);
+    try {
+      _arcadeSession = ArcadeSession();
+      await _loadHousehold();
+      await _loadArcadePreferences();
+    } finally {
+      if (mounted) setState(() => _switchingRider = false);
+    }
+  }
+
   bool get _arcadeFullscreen => _arcadeMode && _ridePlaying;
   bool get _canOpenPip => _pipSupported && _ridePlaying;
   bool _arcadePreferencesLoaded = false;
@@ -56,7 +107,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   MediaQueryData? _mediaBeforePip;
   bool _finishedInPip = false;
   bool _startingWorkout = false;
-  final ArcadeSession _arcadeSession = ArcadeSession();
+  ArcadeSession _arcadeSession = ArcadeSession();
   late AnimationController _metricsAndSummaryFadeController;
   late Animation<double> _metricsAndSummaryFadeAnimation;
   late DeviceData deviceData;
@@ -117,9 +168,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     unawaited(_loadArcadePreferences());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_workoutController.segments.isEmpty) {
-        _loadDefaultWorkout();
-      } else if (_workoutController.isPlaying && mounted) {
+      unawaited(_loadHousehold());
+      if (_workoutController.isPlaying && mounted) {
         // If workout is already playing, forward the animations
         _metricsAndSummaryFadeController.forward();
         _zoomController.forward();
@@ -320,27 +370,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     }
   }
 
-  Future<void> _loadDefaultWorkout() async {
-    try {
-      final content = await rootBundle.loadString('assets/Anthonys_Mix.zwo');
-      _workoutController.loadWorkout(content, isResume: false);
-      _updatePreviewDuration();
-      await WorkoutStorage.getOrGenerateWorkoutThumbnail(
-        workoutName: WorkoutStorage.defaultWorkoutName,
-        workoutContent: content,
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading default workout: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-    }
-  }
-
   // Intervals & other menu actions migrated to WorkoutMenu.
 
   Future<void> _showFinishAndExport({bool celebrate = false}) async {
@@ -518,7 +547,23 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (!_ttsInitialized || !_arcadePreferencesLoaded) {
+    if (_riderLoadFailed) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Could not load this rider’s workout.'),
+              TextButton(onPressed: _loadHousehold, child: const Text('Retry')),
+            ],
+          ),
+        ),
+      );
+    }
+    if (!_ttsInitialized ||
+        !_arcadePreferencesLoaded ||
+        _household == null ||
+        _switchingRider) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
@@ -556,11 +601,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Widget _buildRide(BuildContext context) {
+    final household = _household!;
+    final rider = household.active;
+    final compact = MediaQuery.sizeOf(context).width < 600;
     return ArcadeWorkoutFrame(
       expanded: _arcadeFullscreen,
       arcade: _arcadeMode
           ? ArcadeWorkoutView(
+              key: ValueKey(rider.id),
               hasDeviceHeader: true,
+              householdRider: rider,
               controller: _workoutController,
               deviceData: deviceData,
               session: _arcadeSession,
@@ -591,7 +641,37 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         firmwareOnlyDeviceHeader: true,
         mobileActionRow: true,
         actions: [
+          Tooltip(
+            message: _canSwitchRider
+                ? 'Switch rider · ${rider.name}'
+                : 'Riding as ${rider.name}',
+            child: TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                minimumSize: const Size(48, 40),
+              ),
+              onPressed: _canSwitchRider ? _chooseRider : null,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: compact ? 78 : 150),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    riderIcon(rider.avatar, size: 18),
+                    Text(
+                      _arcadeMode && household.needsSetup
+                          ? 'Set up · ${rider.name}'
+                          : rider.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
           WorkoutHeaderAction(
+            stacked: compact,
             label: _arcadeMode ? 'Classic mode' : 'Arcade mode',
             badge: _arcadeMode ? null : 'BETA',
             icon: _arcadeMode ? Icons.show_chart : Icons.sports_esports,
@@ -601,8 +681,12 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             onPressed: () => _setArcadeMode(!_arcadeMode),
           ),
           if (!_arcadeMode && _canOpenPip)
-            WorkoutHeaderAction.pictureInPicture(onPressed: _openPip),
+            WorkoutHeaderAction.pictureInPicture(
+              onPressed: _openPip,
+              stacked: compact,
+            ),
           WorkoutHeaderAction(
+            stacked: compact,
             label: 'Ride menu',
             icon: Icons.menu_rounded,
             tooltip: 'Workouts and ride settings',
@@ -622,6 +706,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   Widget _buildClassicBody(BuildContext context, Widget? child) {
     if (_showWorkoutLobby) {
       return WorkoutLobby(
+        key: ValueKey(_household!.active.id),
+        onSetupRider: _household!.needsSetup ? _chooseRider : null,
         name: _workoutController.workoutName ?? 'Your workout',
         segments: _workoutController.segments,
         endless: _workoutController.isUnlimitedFreeRide,
@@ -633,6 +719,13 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           }
         },
         onSelect: _selectLobbyWorkout,
+        automaticSelection: !_workoutController.hasManualWorkoutSelection,
+        onDefaultChanged: (choice) {
+          if (!_showWorkoutLobby || _startingWorkout || _switchingRider) return;
+          if (_workoutController.applySuggestedWorkout(choice?.content)) {
+            _onWorkoutLoaded();
+          }
+        },
         onBrowse: () => _workoutMenu().showWorkoutLibrary(context),
       );
     }

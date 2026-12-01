@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/rider_profiles.dart';
 import 'workout_skyline.dart';
 
 enum RideDrawing {
@@ -48,8 +49,8 @@ class RideMapSettings {
   RideMapSettings withDrawing(RideDrawing value) =>
       RideMapSettings(drawing: value, center: center);
 
-  static RideMapSettings load(SharedPreferences prefs) {
-    final saved = prefs.getString(_key);
+  static RideMapSettings load(SharedPreferences prefs, {String riderId = RiderProfiles.primary}) {
+    final saved = prefs.getString(RiderProfiles.keyFor(riderId, _key));
     if (saved == null) return const RideMapSettings();
     try {
       final data = jsonDecode(saved);
@@ -82,8 +83,8 @@ class RideMapSettings {
     return (name: name.trim(), lat: lat.toDouble(), lon: lon.toDouble());
   }
 
-  Future<bool> save(SharedPreferences prefs) => prefs.setString(
-    _key,
+  Future<bool> save(SharedPreferences prefs, {String riderId = RiderProfiles.primary}) => prefs.setString(
+    RiderProfiles.keyFor(riderId, _key),
     jsonEncode({
       'drawing': drawing.name,
       'name': center.name,

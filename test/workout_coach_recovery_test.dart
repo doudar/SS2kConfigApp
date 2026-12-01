@@ -44,10 +44,10 @@ void main() {
       expect(rows.single.form, -10);
       expect(rows.single.fatigue, 1);
       expect(advice(rows).rest, isFalse);
-      expect(advice(rows).candidate!.choice.name, 'Tempo');
+      expect(advice(rows).candidate!.tss, greaterThan(35));
       expect(
-        advice(rows, goal: CoachGoal.consistent).candidate!.choice.name,
-        'Easy spin',
+        advice(rows, goal: CoachGoal.consistent).candidate!.intensity,
+        lessThanOrEqualTo(.65),
       );
       expect(CoachWellness.fromJson(rows.single.toJson())!.form, -10);
     },
@@ -88,14 +88,14 @@ void main() {
       ];
       final result = advice([current], history: history);
       expect(result.rest, isFalse);
-      expect(result.candidate!.choice.name, 'Tempo');
+      expect(result.candidate!.tss, greaterThan(35));
       expect(result.reason, contains('current fitness and fatigue'));
       expect(result.reason, isNot(contains('already done plenty')));
     }
     // Current CTL supplies an established baseline even with a short local history.
     final sparse = advice([current], history: [fixtures.ride(2, 50)]);
     expect(sparse.rest, isFalse);
-    expect(sparse.candidate!.choice.name, 'Tempo');
+    expect(sparse.candidate!.tss, greaterThan(35));
   });
 
   test(
@@ -118,7 +118,7 @@ void main() {
       ]) {
         final suggestion = advice(rows, history: busy);
         expect(suggestion.rest, isFalse);
-        expect(suggestion.candidate!.choice.name, 'Easy spin');
+        expect(suggestion.candidate!.intensity, lessThanOrEqualTo(.65));
       }
       expect(
         advice([
@@ -141,7 +141,7 @@ void main() {
         wellness: [CoachWellness(day: today, fitness: 45, fatigueLoad: 49)],
       );
       expect(incomplete.rest, isFalse);
-      expect(incomplete.candidate!.choice.name, 'Tempo');
+      expect(incomplete.candidate!.tss, greaterThan(35));
     },
   );
 
@@ -166,7 +166,7 @@ void main() {
             wellness: wellness,
           );
           expect(result.rest, isFalse);
-          expect(result.candidate!.choice.name, 'Tempo');
+          expect(result.candidate!.tss, greaterThan(35));
           expect(result.reason, contains('current fitness and fatigue'));
           expect(result.reason, isNot(contains('unavailable')));
           expect(result.reason, isNot(contains('still learning')));
@@ -220,7 +220,7 @@ void main() {
         [CoachWellness(day: today, fitness: 45)],
       ]) {
         final fallback = advice(wellness, history: unknown);
-        expect(fallback.candidate!.choice.name, 'Easy spin');
+        expect(fallback.candidate!.intensity, lessThanOrEqualTo(.65));
         expect(fallback.reason, contains('unavailable'));
       }
     },
@@ -234,7 +234,7 @@ void main() {
         CoachWellness(day: today, sleepSecs: 18000),
       ]);
       expect(easy.rest, isFalse);
-      expect(easy.candidate!.choice.name, 'Easy spin');
+      expect(easy.candidate!.intensity, lessThanOrEqualTo(.65));
       expect(easy.reason, contains('less sleep than usual'));
       final rest = advice([
         ...prior,
@@ -269,7 +269,7 @@ void main() {
       ]) {
         final result = advice(rows);
         expect(result.rest, isFalse);
-        expect(result.candidate!.choice.name, 'Tempo');
+        expect(result.candidate!.tss, greaterThan(35));
       }
       expect(
         advice([CoachWellness(day: today, restingHR: 60)]).recoveryNote,
@@ -283,6 +283,135 @@ void main() {
       );
     },
   );
+
+  test(
+    'a rested rider builds from typical rides despite one large outlier',
+    () {
+      final usual = advice([]);
+      final race = advice(
+        [],
+        history: [
+          ...fixtures.baseline(),
+          fixtures.ride(30, 300, seconds: 14400),
+        ],
+      );
+      expect(usual.recommendedTss, 60);
+      expect(usual.candidate!.tss, lessThanOrEqualTo(60));
+      expect(race.recommendedTss, usual.recommendedTss);
+      expect(race.range!.high, usual.range!.high);
+      final experienced = advice(
+        [],
+        history: [
+          ...fixtures.baseline(),
+          for (final day in [9, 16, 23, 30]) fixtures.ride(day, 65),
+        ],
+      );
+      expect(experienced.recommendedTss, closeTo(69, .01));
+      expect(
+        advice([], goal: CoachGoal.consistent).recommendedTss,
+        lessThan(usual.recommendedTss),
+      );
+    },
+  );
+
+  test(
+    'protects a rider resuming after a break and scales tiny recovery rides',
+    () {
+      final beforeBreak = fixtures
+          .baseline()
+          .where((ride) => now.difference(ride.start).inDays >= 14)
+          .toList();
+      final result = advice(
+        [],
+        history: [...beforeBreak, fixtures.ride(3, 15)],
+      );
+      expect(result.reason, contains('Rebuild'));
+      expect(result.candidate!.peakIntensity, lessThanOrEqualTo(.7));
+      final shortSpin = advice(
+        [],
+        history: [fixtures.ride(3, 5, seconds: 600)],
+      );
+      expect(shortSpin.recommendedTss, lessThanOrEqualTo(5));
+      expect(shortSpin.candidate!.tss, closeTo(shortSpin.recommendedTss, .3));
+    },
+  );
+
+  test(
+    'preserves an explicit rolling weekly budget down to the final ride',
+    () {
+      CoachAdvice limited(double high) => WorkoutCoach.recommend(
+        history: [...fixtures.baseline(), fixtures.ride(3, 45)],
+        candidates: const [],
+        now: now,
+        goal: CoachGoal.performance,
+        target: CoachRange(40, high),
+      );
+      final last = limited(53);
+      expect(last.manualRange, isTrue);
+      expect(last.recommendedTss, 8);
+      expect(last.candidate!.tss, inInclusiveRange(7.2, 8));
+      expect(limited(48).rest, isTrue);
+      expect(limited(48).candidate, isNull);
+    },
+  );
+
+  test(
+    'a second performance session requires aerobic work since the first',
+    () {
+      final current = [CoachWellness(day: today, fitness: 45, fatigueLoad: 45)];
+      final first = [...fixtures.baseline(), fixtures.ride(4, 75)];
+      final noAerobic = advice(current, history: first);
+      expect(noAerobic.candidate!.session, CoachSession.steady);
+      final ready = advice(
+        current,
+        history: [...first, fixtures.ride(3, 32), fixtures.ride(2, 38)],
+      );
+      expect(ready.candidate!.session, isNot(CoachSession.steady));
+      final two = advice(
+        current,
+        history: [
+          ...first,
+          fixtures.ride(6, 80),
+          fixtures.ride(3, 32),
+          fixtures.ride(2, 38),
+        ],
+      );
+      expect(two.candidate!.session, CoachSession.steady);
+    },
+  );
+
+  test('aerobic riding and missing summaries do not imply interval work', () {
+    final moderate = CoachRide(
+      id: 'aerobic',
+      start: now.subtract(const Duration(hours: 36)),
+      seconds: 2700,
+      tss: 43, // About .76 IF.
+    );
+    final aerobic = advice([], history: [...fixtures.baseline(), moderate]);
+    expect(aerobic.candidate!.session, isNot(CoachSession.steady));
+    final measuredEfforts = CoachRide(
+      id: moderate.id,
+      start: moderate.start,
+      seconds: moderate.seconds,
+      tss: moderate.tss,
+      hasQualityEfforts: true,
+    );
+    final recovery = advice(
+      [],
+      history: [...fixtures.baseline(), measuredEfforts],
+    );
+    expect(recovery.reason, contains('harder ride'));
+    expect(recovery.candidate!.peakIntensity, lessThanOrEqualTo(.7));
+    final current = [CoachWellness(day: today, fitness: 45, fatigueLoad: 45)];
+    for (final history in [
+      <CoachRide>[],
+      [fixtures.ride(3, null)],
+    ]) {
+      final limited = advice(current, history: history);
+      expect(limited.candidate!.session, CoachSession.steady);
+      expect(limited.candidate!.peakIntensity, lessThanOrEqualTo(.8));
+    }
+  });
 
   test(
     'invalid ratings, carried-forward resting HR and unrelated fields are ignored',

@@ -23,6 +23,7 @@ void main() {
       expect(candidates.length, greaterThan(20));
       final performancePicks = <String>{};
       final performanceSessions = <CoachSession>{};
+      final sources = <String>{};
       final consistentPicks = <String>{};
       final consistentSessions = <CoachSession>{};
       for (var offset = 0; offset < 14; offset++) {
@@ -50,12 +51,25 @@ void main() {
         );
         expect(performance.rest, isFalse);
         expect(consistent.rest, isFalse);
+        for (final advice in [performance, consistent]) {
+          sources.add(advice.candidate!.choice.source);
+          for (final option in [advice.candidate!, ...advice.alternatives]) {
+            expect(option.hasVariedMainSet, isTrue, reason: option.choice.name);
+            expect(
+              option.tss,
+              closeTo(advice.recommendedTss, advice.recommendedTss * .10),
+            );
+          }
+        }
         performancePicks.add(performance.candidate!.choice.name);
         performanceSessions.add(performance.candidate!.session);
         consistentPicks.add(consistent.candidate!.choice.name);
         consistentSessions.add(consistent.candidate!.session);
       }
-      expect(performancePicks.length, greaterThanOrEqualTo(5));
+      expect(sources, containsAll(['BUILT-IN', 'COACH GENERATED']));
+      // A narrow load window may contain only one catalog workout for a
+      // given stimulus. The coach should still rotate the other stimulus.
+      expect(performancePicks.length, greaterThan(performanceSessions.length));
       expect(
         performanceSessions,
         containsAll([CoachSession.shortHiit, CoachSession.longIntervals]),

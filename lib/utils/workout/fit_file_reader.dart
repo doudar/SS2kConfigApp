@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:fit_tool/fit_tool.dart';
-import 'package:path_provider/path_provider.dart';
+import '../../services/rider_profiles.dart';
 import 'workout_painter.dart';
 import 'workout_parser.dart';
 import 'workout_storage.dart';
@@ -80,13 +80,14 @@ class FitFileReader {
   static const int _thumbnailWindowSeconds = 15;
 
   static Future<ActivityPageResult> getCompletedActivitiesPage({
+    String? riderId,
     required int offset,
     required int limit,
   }) async {
     final List<ActivitySummary> activities = [];
 
     try {
-      final Directory appDir = await getApplicationDocumentsDirectory();
+      final Directory appDir = await RiderProfiles.documents(riderId: riderId);
       final Directory workoutsDir = Directory('${appDir.path}${Platform.pathSeparator}workouts');
 
       if (!await workoutsDir.exists()) {
@@ -401,8 +402,7 @@ class FitFileReader {
 
   static Future<String?> _getLegacyThumbnailPath(String fitFilePath) async {
     try {
-      final appDir = await getApplicationDocumentsDirectory();
-      final workoutsDir = Directory('${appDir.path}${Platform.pathSeparator}workouts');
+      final workoutsDir = File(fitFilePath).parent;
       final thumbsDir = Directory('${workoutsDir.path}${Platform.pathSeparator}thumbs');
       final workoutName = _workoutNameFromPath(fitFilePath);
       return '${thumbsDir.path}${Platform.pathSeparator}$workoutName.png';

@@ -14,6 +14,8 @@ import 'package:ss2kconfigapp/utils/workout/arcade/arcade_workout_view.dart';
 import 'package:ss2kconfigapp/utils/workout/arcade/arcade_world_painter.dart';
 import 'package:ss2kconfigapp/utils/workout/arcade/arcade_preferences.dart';
 import 'package:ss2kconfigapp/utils/workout/arcade/arcade_intro.dart';
+import 'package:ss2kconfigapp/utils/workout/arcade/arcade_lobby_workout.dart';
+import 'package:ss2kconfigapp/utils/workout/workout_coach_card.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_controller.dart';
 
 void main() {
@@ -53,16 +55,15 @@ void main() {
         data,
         BluetoothDevice.fromId('00:00:00:00:A0:01'),
       );
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        controller.loadWorkout(
-          '''<workout_file><name>Crank Quest</name><workout>
+      const quest = '''<workout_file><name>Crank Quest</name><workout>
         <SteadyState Duration="90" Power="1.2"/>
         <SteadyState Duration="60" Power="0.5"/>
         <SteadyState Duration="120" Power="0.7"/>
         <SteadyState Duration="90" Power="0.95"/>
-      </workout></workout_file>''',
-        );
+      </workout></workout_file>''';
+      await tester.runAsync(() async {
+        await controller.switchRider();
+        controller.loadWorkout(quest, automatic: true);
       });
       final game = ArcadeSession();
       void syncRoad() => game.road.update(
@@ -77,6 +78,7 @@ void main() {
       data.ftmsData.watts = 240;
       data.setWorkoutTargetPower(240);
       var exits = 0;
+      var browses = 0;
       addTearDown(() async {
         controller.removeListener(syncRoad);
         controller.cleanup();
@@ -109,6 +111,7 @@ void main() {
                   session: game,
                   onStop: () {},
                   onExit: () => exits++,
+                  onBrowseWorkouts: () => browses++,
                   onOpenMenu: () => showDialog<void>(
                     context: key.currentContext!,
                     builder: (context) => AlertDialog(
@@ -130,6 +133,41 @@ void main() {
         expect(find.text('CRANK QUEST'), findsOneWidget);
         expect(find.text('START QUEST'), findsOneWidget);
         expect(find.byKey(const ValueKey('arcade-lobby')), findsOneWidget);
+        final coach = tester.widget<WorkoutCoachCard>(
+          find.byType(WorkoutCoachCard),
+        );
+        final scheduled = ArcadeLobbyWorkout(
+          content:
+              '<workout_file><name>Calendar ride</name><workout><SteadyState Duration="180" Power="0.8"/></workout></workout_file>',
+          source: 'TODAY · INTERVALS.ICU',
+        );
+        if (size.width == 390) {
+          coach.onDefaultChanged!(scheduled);
+          expect(controller.workoutName, 'Calendar ride');
+          expect(controller.isPlaying, isFalse);
+          controller.loadWorkout(quest);
+        }
+        // A late calendar refresh must preserve the rider's explicit choice.
+        coach.onDefaultChanged!(scheduled);
+        expect(controller.workoutName, 'Crank Quest');
+        if (size.width == 390) {
+          await tester.tap(find.byTooltip('Coaching plan and week ahead'));
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(
+            find.byKey(const ValueKey('workout-coach-card')),
+            findsOneWidget,
+          );
+          expect(find.byType(WorkoutCoachCard), findsOneWidget);
+          final browse = find.text('Explore workouts');
+          await tester.ensureVisible(browse);
+          await tester.tap(browse);
+          await tester.pumpAndSettle();
+          expect(browses, 1);
+          expect(
+            find.byKey(const ValueKey('workout-coach-card')),
+            findsNothing,
+          );
+        }
         expect(
           find.byKey(const ValueKey('arcade-drone-playfield')),
           findsNothing,

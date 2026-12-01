@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/rider_profiles.dart';
 import '../../services/intervals_service.dart';
 import '../../services/strava_service.dart';
 
@@ -31,8 +31,17 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    RiderProfiles.changes.addListener(_riderChanged);
     IntervalsService.connectionChanges.addListener(_refresh);
     StravaService.connectionChanges.addListener(_refresh);
+    unawaited(_refresh());
+  }
+
+  void _riderChanged() {
+    setState(() {
+      _ready = false;
+      _dismissed = false;
+    });
     unawaited(_refresh());
   }
 
@@ -40,7 +49,7 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
     if (_dismissed) return;
     final revision = ++_revision;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await RiderPreferences.open();
       if (!mounted || revision != _revision || _dismissed) return;
       if (prefs.getBool(_dismissedKey) ?? false) {
         setState(() => _dismissed = true);
@@ -50,8 +59,8 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
       // state so an offline ride or an expired token never triggers a sales
       // prompt or a background network refresh.
       final tokens = await Future.wait([
-        IntervalsService.getStoredTokens(),
-        StravaService.getStoredTokens(),
+        IntervalsService.getStoredTokens(riderId: prefs.riderId),
+        StravaService.getStoredTokens(riderId: prefs.riderId),
       ]);
       if (!mounted || revision != _revision || _dismissed) return;
       setState(() {
@@ -72,7 +81,7 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
   Future<void> _dismiss() async {
     setState(() => _dismissed = true);
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await RiderPreferences.open();
       await prefs.setBool(_dismissedKey, true);
     } catch (_) {
       // Still honor dismissal for this visit if preferences are unavailable.
@@ -107,6 +116,7 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    RiderProfiles.changes.removeListener(_riderChanged);
     IntervalsService.connectionChanges.removeListener(_refresh);
     StravaService.connectionChanges.removeListener(_refresh);
     super.dispose();

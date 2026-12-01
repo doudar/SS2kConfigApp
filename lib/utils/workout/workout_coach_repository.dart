@@ -6,11 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:fit_tool/fit_tool.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/rider_profiles.dart';
 import '../../services/intervals_service.dart';
 import '../../services/intervals_workout_converter.dart';
 import '../../widgets/workout_library.dart';
+import 'coach_power_profile.dart';
 import 'workout_coach.dart';
 import 'workout_coach_recovery.dart';
 import 'workout_lobby_choice.dart';
@@ -21,17 +21,29 @@ class CoachData {
     required this.history,
     required this.candidates,
     this.account = 'local',
-    this.goal = CoachGoal.consistent,
+    CoachGoal? goal,
     this.incomplete = false,
     this.needsReconnect = false,
     this.note = 'Saved rides on this device',
     this.wellness,
-  });
+    this.powerProfile,
+    CoachConfiguration? configuration,
+  }) : _configuration = configuration,
+       _legacyGoal = goal;
+  final CoachConfiguration? _configuration;
+  CoachConfiguration get configuration =>
+      _configuration ??
+      (_legacyGoal == null
+          ? const CoachConfiguration()
+          : CoachConfiguration.fromLegacyGoal(_legacyGoal));
   final List<CoachRide> history;
   final List<CoachCandidate> candidates;
   final List<CoachWellness>? wellness;
+  final CoachPowerProfile? powerProfile;
   final String account, note;
-  final CoachGoal goal;
+  final CoachGoal? _legacyGoal;
+  CoachGoal get goal =>
+      _legacyGoal ?? _configuration?.goal ?? CoachGoal.consistent;
   final bool incomplete, needsReconnect;
 }
 
@@ -42,9 +54,22 @@ class WorkoutCoachRepository {
   static Future<List<CoachRide>>? _local;
   static DateTime? _localAt;
   static double? _localFtp;
+  static String? _localRider, _candidateRider;
   static Future<List<CoachCandidate>>? _candidates;
   static DateTime? _candidatesAt;
   static final _pendingRemote = <String, Future<void>>{};
+
+  static bool _canReadPowerProfile(Map<String, String?> tokens) {
+    final athlete = tokens['athleteId'];
+    if (athlete == null || athlete.isEmpty || athlete == '0') return false;
+    final scope = tokens['scope'];
+    // Older connections can lack the grant label. The API enforces access.
+    return scope == null ||
+        scope.trim().isEmpty ||
+        scope
+            .split(RegExp(r'[,\s]+'))
+            .any((s) => s == 'ACTIVITY:READ' || s == 'ACTIVITY:WRITE');
+  }
 
   static void invalidateLocal() {
     _local = null;
@@ -55,10 +80,16 @@ class WorkoutCoachRepository {
   /// An explicit login change should retry immediately with the new grant,
   /// even when the normal background retry cooldown has not elapsed.
   static Future<void> invalidateRemoteAttempt() async {
-    final tokens = await IntervalsService.getStoredTokens();
-    if (!(tokens['accessToken']?.isNotEmpty ?? false)) return;
-    final prefs = await SharedPreferences.getInstance();
-    final account = tokens['athleteId'] ?? '0';
+    final prefs = await RiderPreferences.open();
+    final tokens = await IntervalsService.getStoredTokens(
+      riderId: prefs.riderId,
+    );
+    final account = tokens['athleteId'];
+    if (!(tokens['accessToken']?.isNotEmpty ?? false) ||
+        account == null ||
+        account.isEmpty ||
+        account == '0')
+      return;
     final cache = _cache(prefs, account)..remove('attemptAt');
     await prefs.setString('workout_coach_remote_$account', jsonEncode(cache));
   }
@@ -68,26 +99,37 @@ class WorkoutCoachRepository {
     bool refreshRemote = false,
   }) async {
     final now = DateTime.now();
-    final prefs = await SharedPreferences.getInstance();
-    final tokens = await IntervalsService.getStoredTokens();
-    final connected = tokens['accessToken']?.isNotEmpty ?? false;
-    final account = connected ? tokens['athleteId'] ?? '0' : 'local';
+    final prefs = await RiderPreferences.open();
+    final tokens = await IntervalsService.getStoredTokens(
+      riderId: prefs.riderId,
+    );
+    final hasToken = tokens['accessToken']?.isNotEmpty ?? false;
+    final athlete = tokens['athleteId'];
+    final connected =
+        hasToken && athlete != null && athlete.isNotEmpty && athlete != '0';
+    final account = connected ? tokens['athleteId']! : 'local';
     if (_local == null ||
+        _localRider != prefs.riderId ||
         _localFtp != ftp ||
         now.difference(_localAt!) > const Duration(minutes: 2)) {
+      _localRider = prefs.riderId;
       _localFtp = ftp;
       _localAt = now;
-      _local = _loadLocal(ftp).catchError((_) => <CoachRide>[]);
+      _local = _loadLocal(ftp, prefs.riderId).catchError((_) => <CoachRide>[]);
     }
     if (_candidates == null ||
+        _candidateRider != prefs.riderId ||
         now.difference(_candidatesAt!) > const Duration(minutes: 2)) {
+      _candidateRider = prefs.riderId;
       _candidatesAt = now;
-      _candidates = _loadCandidates().catchError((_) => <CoachCandidate>[]);
+      _candidates = _loadCandidates(
+        prefs.riderId,
+      ).catchError((_) => <CoachCandidate>[]);
     }
     final localPending = _local!;
     final candidatesPending = _candidates!;
     if (connected && refreshRemote) {
-      final key = '$account:${tokens['scope']}';
+      final key = '${prefs.riderId}:$account:${tokens['scope']}';
       await (_pendingRemote[key] ??= _refreshRemote(prefs, tokens, account)
           .whenComplete(() {
             _pendingRemote.remove(key);
@@ -101,11 +143,26 @@ class WorkoutCoachRepository {
     final candidates = [...results[1] as List<CoachCandidate>];
     var history = [...local];
     var note = 'Saved rides on this device';
-    var incomplete = false;
-    var reconnect = false;
+    var incomplete = hasToken && !connected;
+    var reconnect = hasToken && !connected;
+    if (reconnect)
+      note = 'Reconnect Intervals.icu to identify your athlete account.';
     List<CoachWellness>? wellness;
+    CoachPowerProfile? powerProfile;
     if (connected) {
       final cache = _cache(prefs, account);
+      final profileAt = DateTime.tryParse('${cache['powerProfileAt']}');
+      final readAt = DateTime.now();
+      if (_canReadPowerProfile(tokens) &&
+          cache['permission'] != true &&
+          profileAt != null &&
+          !profileAt.isAfter(readAt) &&
+          readAt.difference(profileAt) < const Duration(days: 30)) {
+        powerProfile = CoachPowerProfile.fromCache(
+          cache['powerProfile'],
+          profileAt,
+        );
+      }
       final historyAt = DateTime.tryParse('${cache['historyAt']}');
       final fresh =
           historyAt != null &&
@@ -148,26 +205,55 @@ class WorkoutCoachRepository {
     final goal =
         CoachGoal.values.where((g) => g.name == savedGoal).firstOrNull ??
         CoachGoal.consistent;
+    var config = savedGoal == null
+        ? const CoachConfiguration()
+        : CoachConfiguration.fromLegacyGoal(goal);
+    final encoded = prefs.getString('workout_coach_configuration');
+    if (encoded != null) {
+      try {
+        final decoded = jsonDecode(encoded);
+        if (decoded is Map)
+          config = CoachConfiguration.fromJson(decoded, fallback: goal);
+      } on FormatException {
+        /* Fall back to the rider’s previous goal. */
+      }
+    }
     // Same ZWO in multiple libraries should not dominate the shortlist.
     final seen = <String>{};
     return CoachData(
       history: history,
       candidates: candidates.where((c) => seen.add(c.choice.content)).toList(),
       account: account,
-      goal: goal,
+      goal: config.goal,
+      configuration: config,
       incomplete: incomplete,
       needsReconnect: reconnect,
       note: note,
       wellness: wellness,
+      powerProfile: powerProfile,
     );
   }
 
-  static Future<void> saveGoal(CoachGoal goal) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('workout_coach_goal', goal.name);
+  static Future<void> saveConfiguration(
+    CoachConfiguration config, {
+    String? riderId,
+  }) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    if (!await prefs.setString(
+      'workout_coach_configuration',
+      jsonEncode(config.toJson()),
+    )) {
+      throw StateError('Could not save coaching preferences.');
+    }
   }
 
-  static Map<String, dynamic> _cache(SharedPreferences prefs, String account) {
+  static Future<void> saveGoal(CoachGoal goal) async {
+    final prefs = await RiderPreferences.open();
+    await prefs.setString('workout_coach_goal', goal.name);
+    await prefs.remove('workout_coach_configuration');
+  }
+
+  static Map<String, dynamic> _cache(RiderPreferences prefs, String account) {
     try {
       return Map<String, dynamic>.from(
         jsonDecode(prefs.getString('workout_coach_remote_$account') ?? '{}'),
@@ -177,8 +263,8 @@ class WorkoutCoachRepository {
     }
   }
 
-  static Future<List<CoachRide>> _loadLocal(double ftp) async {
-    final dir = await getApplicationDocumentsDirectory();
+  static Future<List<CoachRide>> _loadLocal(double ftp, String riderId) async {
+    final dir = await RiderProfiles.documents(riderId: riderId);
     return compute(readCoachHistory, {
       'directory': dir.path,
       'ftp': ftp,
@@ -186,10 +272,12 @@ class WorkoutCoachRepository {
     });
   }
 
-  static Future<List<CoachCandidate>> _loadCandidates() async {
+  static Future<List<CoachCandidate>> _loadCandidates(String riderId) async {
     final choices = <Map<String, dynamic>>[];
     try {
-      for (final saved in await WorkoutStorage.getSavedWorkouts()) {
+      for (final saved in await WorkoutStorage.getSavedWorkouts(
+        riderId: riderId,
+      )) {
         if (saved['content'] is String)
           choices.add({'content': saved['content'], 'source': 'YOUR LIBRARY'});
       }
@@ -207,7 +295,7 @@ class WorkoutCoachRepository {
   }
 
   static Future<void> _refreshRemote(
-    SharedPreferences prefs,
+    RiderPreferences prefs,
     Map<String, String?> tokens,
     String account,
   ) async {
@@ -250,6 +338,36 @@ class WorkoutCoachRepository {
     }
 
     await Future.wait([
+      () async {
+        if (!_canReadPowerProfile(tokens)) {
+          cache.remove('powerProfile');
+          cache.remove('powerProfileAt');
+          return;
+        }
+        final at = DateTime.tryParse('${cache['powerProfileAt']}');
+        if (at != null &&
+            !at.isAfter(now) &&
+            now.difference(at) < const Duration(days: 1))
+          return;
+        try {
+          final response = await get('power-curves.json', {
+            'type': 'Ride',
+            'curves': '90d',
+            'pmType': 'MS_2P',
+            'fields':
+                'list.secs,list.values,list.watts,list.powerModels.type,'
+                'list.powerModels.criticalPower,list.powerModels.wPrime',
+          });
+          final profile = CoachPowerProfile.fromResponse(response, now);
+          cache['powerProfile'] = profile?.toJson();
+          cache['powerProfileAt'] = now.toIso8601String();
+        } on _CoachPermission {
+          cache.remove('powerProfile');
+          cache.remove('powerProfileAt');
+        } catch (_) {
+          // Retain the last dated profile during transient network failures.
+        }
+      }(),
       () async {
         try {
           final rows = await get('activities', {
@@ -300,8 +418,17 @@ class WorkoutCoachRepository {
       }(),
     ]);
     // Login may have changed while either request was in flight.
-    final current = await IntervalsService.getStoredTokens();
-    if (current['accessToken'] != tokens['accessToken']) return;
+    final current = await IntervalsService.getStoredTokens(
+      riderId: prefs.riderId,
+    );
+    if (current['accessToken'] != tokens['accessToken'] ||
+        current['athleteId'] != tokens['athleteId'] ||
+        current['scope'] != tokens['scope'])
+      return;
+    if (cache['permission'] == true) {
+      cache.remove('powerProfile');
+      cache.remove('powerProfileAt');
+    }
     await prefs.setString('workout_coach_remote_$account', jsonEncode(cache));
   }
 }
@@ -367,6 +494,7 @@ List<CoachRide> parseIntervalsCoachRides(List<dynamic> rows) {
     );
     final seconds = (row['moving_time'] as num?)?.toInt() ?? 0;
     final load = (row['icu_training_load'] as num?)?.toDouble();
+    final exertion = row['icu_rpe'];
     if (start == null || seconds <= 0) continue;
     rides.add(
       CoachRide(
@@ -374,6 +502,9 @@ List<CoachRide> parseIntervalsCoachRides(List<dynamic> rows) {
         start: start,
         seconds: seconds,
         tss: load != null && load.isFinite && load >= 0 ? load : null,
+        rpe: exertion is num && exertion >= 1 && exertion <= 10
+            ? exertion.toDouble()
+            : null,
         remote: true,
       ),
     );
@@ -402,7 +533,7 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
       if (cacheFile.existsSync()) {
         final saved = jsonDecode(cacheFile.readAsStringSync());
         if (saved is Map<String, dynamic> &&
-            saved['version'] == 1 &&
+            saved['version'] == 2 &&
             saved['modified'] == stat.modified.millisecondsSinceEpoch)
           summary = saved;
       }
@@ -450,12 +581,17 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
         final np =
             session.normalizedPower?.toDouble() ??
             (powers.isEmpty ? null : normalizedPower(powers));
+        // Keep the power reached for at least 3 and 10 cumulative minutes.
+        // These remain usable when the rider changes their fallback FTP.
+        powers.sort((a, b) => b.compareTo(a));
         summary = {
-          'version': 1,
+          'version': 2,
           'modified': stat.modified.millisecondsSinceEpoch,
           'start': start.toIso8601String(),
           'seconds': seconds,
           'np': np,
+          if (powers.length >= 180) 'power180': powers[179],
+          if (powers.length >= 600) 'power600': powers[599],
           'ftp': session.thresholdPower,
           'tss': session.trainingStressScore,
         };
@@ -486,6 +622,15 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
           seconds: seconds,
           tss: tss?.toDouble(),
           estimated: recorded == null,
+          hasHighIntensityEfforts:
+              threshold.isFinite &&
+              threshold > 0 &&
+              (summary['power180'] as num? ?? 0) >= threshold * 1.05,
+          hasQualityEfforts:
+              threshold.isFinite &&
+              threshold > 0 &&
+              ((summary['power180'] as num? ?? 0) >= threshold * 1.05 ||
+                  (summary['power600'] as num? ?? 0) >= threshold * .90),
         ),
       );
     } catch (_) {

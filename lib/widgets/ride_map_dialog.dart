@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/rider_profiles.dart';
 import '../services/ride_map_place_search.dart';
 import '../utils/workout/ride_map.dart';
 import 'workout_dialog.dart';
@@ -11,18 +12,21 @@ class RideMapDialog extends StatefulWidget {
     super.key,
     required this.settings,
     required this.preferences,
+    this.riderId = RiderProfiles.primary,
   });
   final RideMapSettings settings;
   final SharedPreferences preferences;
+  final String riderId;
 
   static Future<void> show(BuildContext context) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await RiderPreferences.open();
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
       builder: (_) => RideMapDialog(
-        settings: RideMapSettings.load(prefs),
-        preferences: prefs,
+        settings: RideMapSettings.load(prefs.prefs, riderId: prefs.riderId),
+        preferences: prefs.prefs,
+        riderId: prefs.riderId,
       ),
     );
   }
@@ -43,7 +47,7 @@ class _RideMapDialogState extends State<RideMapDialog> {
       final saved = await RideMapSettings(
         drawing: drawing,
         center: center,
-      ).save(widget.preferences);
+      ).save(widget.preferences, riderId: widget.riderId);
       if (saved && mounted) {
         Navigator.pop(context);
         return;

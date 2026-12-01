@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../services/strava_service.dart';
+import '../../services/rider_profiles.dart';
 import '../../services/intervals_service.dart';
 import '../../widgets/workout_dialog.dart';
 
@@ -38,11 +39,14 @@ class WorkoutConnectedAccounts {
     ],
   );
 
-  static void showConnectedAccountsDialog(BuildContext context) {
-    showDialog<void>(
+  static Future<void> showConnectedAccountsDialog(BuildContext context) async {
+    final household = await RiderProfiles.load();
+    if (!context.mounted) return;
+    await showDialog<void>(
       context: context,
       builder: (context) => WorkoutDialog(
         title: const Text('Connected apps'),
+        subtitle: 'Accounts for ${household.active.name}',
         icon: Icons.link_rounded,
         showClose: true,
         content: buildConnectedAccountsMenu(context),
@@ -130,14 +134,14 @@ class _ConnectedAccountTileState extends State<_ConnectedAccountTile> {
         title: Text(widget.name),
         subtitle: Text(
           _busy
-            ? 'Updating connection…'
-            : snapshot.hasError
-            ? 'Unable to check connection'
-            : !snapshot.hasData
-            ? 'Checking connection…'
-            : connected
-            ? 'Connected · Tap to disconnect'
-            : 'Connect with ${widget.name}',
+              ? 'Updating connection…'
+              : snapshot.hasError
+              ? 'Unable to check connection'
+              : !snapshot.hasData
+              ? 'Checking connection…'
+              : connected
+              ? 'Connected · Tap to disconnect'
+              : 'Connect with ${widget.name}',
         ),
         onTap: () {
           if (snapshot.hasData) _activate(connected);

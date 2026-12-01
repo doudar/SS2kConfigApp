@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/utils/workout/coach_power_profile.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_card.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
@@ -15,6 +16,51 @@ import 'package:ss2kconfigapp/utils/workout/workout_lobby_choice.dart';
 import 'workout_coach_test.dart' as fixtures;
 
 void main() {
+  testWidgets(
+    'cached profile shows power durations, model units and sync date',
+    (tester) async {
+      final date = DateTime(2026, 11, 29);
+      final data = CoachData(
+        history: [],
+        candidates: [],
+        powerProfile: CoachPowerProfile(
+          syncedAt: date,
+          bestWatts: {60: 450, 1200: 260},
+          criticalPower: 245,
+          wPrimeJoules: 18500,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: WorkoutCoachCard(
+                ftp: 220,
+                onSelect: (_) {},
+                onBrowse: () {},
+                isConnected: () async => false,
+                load: (_, {bool refreshRemote = false}) async => data,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final title = find.text('90-day cycling power');
+      await tester.ensureVisible(title);
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1 min 450 W · 20 min 260 W'), findsOneWidget);
+      expect(find.text('Modeled critical power · 245 W'), findsOneWidget);
+      expect(find.text('Modeled W′ · 18.5 kJ'), findsOneWidget);
+      expect(
+        find.textContaining(
+          MaterialLocalizations.of(tester.element(title)).formatShortDate(date),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
   testWidgets(
     'offers reconnect only after a connected account lacks fitness data',
     (tester) async {
@@ -39,7 +85,7 @@ void main() {
                 ftp: 200,
                 onSelect: (_) {},
                 onBrowse: () {},
-                saveGoal: (_) async {},
+                saveConfiguration: (_) async {},
                 reconnect: (_) async {
                   logins++;
                   await auth.future;
@@ -99,7 +145,7 @@ void main() {
                 ftp: 200,
                 onSelect: (_) {},
                 onBrowse: () {},
-                saveGoal: (_) async {},
+                saveConfiguration: (_) async {},
                 load: (_, {bool refreshRemote = false}) async => CoachData(
                   account: 'athlete',
                   history: [],
@@ -198,7 +244,7 @@ void main() {
                               ftp: 200,
                               onSelect: (_) {},
                               onBrowse: () {},
-                              saveGoal: (_) async {},
+                              saveConfiguration: (_) async {},
                               load: (_, {bool refreshRemote = false}) async =>
                                   data,
                             ),
@@ -239,6 +285,12 @@ void main() {
       final now = DateTime.now();
       final data = CoachData(
         goal: CoachGoal.performance,
+        configuration: const CoachConfiguration(
+          principle: CoachPrinciple.progressiveOverload,
+          ambition: CoachAmbition.stretch,
+          preferredDailyMinutes: null,
+          weekdayMinutes: {},
+        ),
         history: [
           for (var day = 1; day <= 5; day++)
             CoachRide(
@@ -258,6 +310,14 @@ void main() {
         ],
         note: 'Intervals.icu + saved rides',
       );
+      final expected = WorkoutCoach.recommend(
+        now: now,
+        history: data.history,
+        wellness: data.wellness,
+        candidates: data.candidates,
+        configuration: data.configuration,
+        ftp: 224,
+      );
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData.dark(),
@@ -267,7 +327,7 @@ void main() {
                 ftp: 224,
                 onSelect: (_) {},
                 onBrowse: () {},
-                saveGoal: (_) async {},
+                saveConfiguration: (_) async {},
                 load: (_, {bool refreshRemote = false}) async => data,
               ),
             ),
@@ -275,12 +335,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('A little more challenge'), findsOneWidget);
-      expect(find.text('Tempo'), findsOneWidget);
+      expect(find.text(expected.title), findsOneWidget);
+      expect(find.text(expected.candidate!.choice.name), findsOneWidget);
+      expect(find.text('Load suggested ride'), findsOneWidget);
       expect(find.text('5 completed rides in the last 7 days'), findsOneWidget);
       expect(find.textContaining('data is unavailable'), findsNothing);
       expect(find.textContaining('still learning'), findsNothing);
-      expect(find.textContaining('Est. TSS 48'), findsOneWidget);
+      expect(
+        find.textContaining('Est. TSS ${expected.candidate!.tss.round()}'),
+        findsOneWidget,
+      );
       expect(find.text('45'), findsOneWidget);
       expect(find.text('49'), findsOneWidget);
       expect(find.text('-4'), findsOneWidget);
@@ -288,11 +352,12 @@ void main() {
     },
   );
   testWidgets(
-    'local suggestion is usable while remote hangs; goal and selection do not start rides',
+    'flat-only library offers a generated ride while remote history is pending',
     (tester) async {
       final remote = Completer<CoachData>();
       var loads = 0, selects = 0;
-      CoachGoal? goal;
+      WorkoutLobbyChoice? selected;
+      CoachConfiguration? config;
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData.dark(),
@@ -300,14 +365,24 @@ void main() {
             body: SingleChildScrollView(
               child: WorkoutCoachCard(
                 ftp: 200,
-                onSelect: (_) => selects++,
+                onSelect: (choice) {
+                  selected = choice;
+                  selects++;
+                },
                 onBrowse: () {},
-                saveGoal: (value) async => goal = value,
+                saveConfiguration: (value) async => config = value,
                 load: (_, {bool refreshRemote = false}) async {
                   loads++;
                   return refreshRemote
                       ? remote.future
-                      : CoachData(history: [], candidates: [easy]);
+                      : CoachData(
+                          history: [],
+                          candidates: [easy],
+                          configuration: const CoachConfiguration(
+                            preferredDailyMinutes: null,
+                            weekdayMinutes: {},
+                          ),
+                        );
                 },
               ),
             ),
@@ -315,21 +390,28 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Easy ride'), findsOneWidget);
       expect(selects, 0);
-      expect(find.textContaining('Est. TSS 15'), findsOneWidget);
+      expect(find.text('Easy ride'), findsNothing);
+      expect(find.textContaining('COACH GENERATED'), findsOneWidget);
       expect(find.textContaining('weekly range'), findsNothing);
       await tester.ensureVisible(find.text('Load suggested ride'));
       await tester.tap(find.text('Load suggested ride'));
       expect(selects, 1);
-      await tester.ensureVisible(
-        find.byType(DropdownButtonFormField<CoachGoal>),
-      );
-      await tester.tap(find.byType(DropdownButtonFormField<CoachGoal>));
+      expect(find.text(selected!.name), findsOneWidget);
+      expect(selected!.estimatedTss, greaterThan(0));
+      expect(selected!.workout.segments.length, greaterThan(3));
+      await tester.ensureVisible(find.text('Coaching setup'));
+      await tester.tap(find.text('Coaching setup'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Build endurance').last);
+      await tester.tap(find.text('Advanced'));
       await tester.pumpAndSettle();
-      expect(goal, CoachGoal.endurance);
+      await tester.tap(find.byType(DropdownButtonFormField<CoachPrinciple>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aerobic endurance').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save plan'));
+      await tester.pumpAndSettle();
+      expect(config?.principle, CoachPrinciple.aerobicBase);
       expect(loads, 2);
       remote.complete(CoachData(history: [], candidates: [easy]));
       await tester.pumpAndSettle();
@@ -355,7 +437,7 @@ void main() {
                   ftp: 200,
                   onSelect: (_) => fail('Rest is not a ride'),
                   onBrowse: () {},
-                  saveGoal: (_) async {},
+                  saveConfiguration: (_) async {},
                   load: (_, {bool refreshRemote = false}) async => CoachData(
                     candidates: [easy],
                     history: [
