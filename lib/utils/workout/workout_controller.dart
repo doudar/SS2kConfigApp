@@ -8,6 +8,7 @@ import '../../services/rider_profiles.dart';
 import '../device_data.dart';
 import '../device_transport_state.dart';
 import 'workout_parser.dart';
+import 'coach_execution_result.dart';
 import 'workout_storage.dart';
 import 'sounds.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -21,6 +22,8 @@ class TrackPoint {
   final int cadence;
   final int power;
   final double speed; // Speed in m/s
+  final int? workoutSecond;
+  final int? measuredWatts;
 
   TrackPoint({
     required this.timestamp,
@@ -31,6 +34,8 @@ class TrackPoint {
     required this.cadence,
     required this.power,
     required this.speed,
+    this.workoutSecond,
+    this.measuredWatts,
   });
 
   Map<String, dynamic> toJson() {
@@ -43,6 +48,8 @@ class TrackPoint {
       'cadence': cadence,
       'power': power,
       'speed': speed,
+      if (workoutSecond != null) 'workoutSecond': workoutSecond,
+      if (measuredWatts != null) 'measuredWatts': measuredWatts,
     };
   }
 
@@ -56,6 +63,8 @@ class TrackPoint {
       cadence: (json['cadence'] as num).toInt(),
       power: (json['power'] as num).toInt(),
       speed: (json['speed'] as num).toDouble(),
+      workoutSecond: json['workoutSecond'] as int?,
+      measuredWatts: json['measuredWatts'] as int?,
     );
   }
 }
@@ -97,6 +106,10 @@ class WorkoutController extends ChangeNotifier {
   bool _isCountingDown = false;
   String? _currentWorkoutContent;
   int? _manualSelectionDay;
+  String? _coachPrescription;
+  int? _prescriptionDay;
+  double? _executionFtp;
+  final _skippedRanges = <({int start, int end})>[];
   bool get hasManualWorkoutSelection =>
       _manualSelectionDay == _localDay(clock.now());
   static int _localDay(DateTime date) =>
@@ -117,7 +130,10 @@ class WorkoutController extends ChangeNotifier {
       0; // Last track point time in workout progress seconds
   int _lastRecordedSecond = -1; // Track last whole-second data point recorded
   String? _inProgressFilePath;
-  bool _isWritingInProgress = false;
+  Future<void>? _pendingFlush;
+  // Journal I/O belongs to the controller's lifecycle, even when a caller
+  // temporarily supplies another clock/zone to advance the workout timer.
+  final _storageZone = Zone.current;
   DateTime? _lastWorkoutStateSave;
   static const int _flushIntervalTrackPoints =
       60; // track points recorded ~once/sec in startProgress before flushing
@@ -173,6 +189,7 @@ class WorkoutController extends ChangeNotifier {
     await _ready;
     final id = await RiderProfiles.activeId();
     if (id == _riderId) return;
+    if (_workoutStartTime != null) await stopWorkout();
     _ready = _initializeController(riderId: id, clearPrevious: true);
     await _ready;
   }
@@ -195,6 +212,8 @@ class WorkoutController extends ChangeNotifier {
       ftpValue = 200;
       _currentWorkoutContent = null;
       _manualSelectionDay = null;
+      _coachPrescription = null;
+      _prescriptionDay = null;
       _inProgressFilePath = null;
       _lastWorkoutStateSave = null;
       _lastTargetUpdate = null;
@@ -217,6 +236,7 @@ class WorkoutController extends ChangeNotifier {
     ftpValue = ftp;
     _inProgressFilePath = journal;
     final workoutContent = savedState['workoutContent'] as String?;
+    _restoreCoachingState(savedState);
 
     if (workoutContent != null) {
       _restoreSelectionDay(savedState, workoutContent);
@@ -241,6 +261,7 @@ class WorkoutController extends ChangeNotifier {
       final savedWorkoutProgress = savedState['workoutProgressTime'];
       if (savedWorkoutProgress is num) {
         _workoutProgressTime = savedWorkoutProgress.toDouble();
+        _lastTrackPointTime = _workoutProgressTime.floorToDouble();
       }
       final savedSkippedTime = savedState['skippedTime'];
       if (savedSkippedTime is num) {
@@ -278,6 +299,7 @@ class WorkoutController extends ChangeNotifier {
     }
 
     isPlaying = false;
+    _restoreCoachingState(savedState);
     _restoreSelectionDay(savedState, workoutContent);
     loadWorkout(workoutContent, isResume: true);
 
@@ -288,6 +310,7 @@ class WorkoutController extends ChangeNotifier {
     final savedWorkoutProgress = savedState['workoutProgressTime'];
     if (savedWorkoutProgress is num) {
       _workoutProgressTime = savedWorkoutProgress.toDouble();
+      _lastTrackPointTime = _workoutProgressTime.floorToDouble();
     }
     final savedSkippedTime = savedState['skippedTime'];
     if (savedSkippedTime is num) {
@@ -301,6 +324,7 @@ class WorkoutController extends ChangeNotifier {
     }
 
     if (autoPlay) {
+      _freezeCoachPrescription();
       isPlaying = true;
       await _prepareInProgressFile();
       _updateTargetPower(force: true, resetSimulationFirst: true);
@@ -412,42 +436,25 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
-  List<TrackPoint>? _beginFlush({bool force = false}) {
-    if (_isWritingInProgress) return null;
-    if (!force && trackPoints.length < _flushIntervalTrackPoints) return null;
-    if (trackPoints.isEmpty) return null;
-
-    _isWritingInProgress = true;
-    return _snapshotTrackPoints();
-  }
-
   void _scheduleInProgressFlush({bool force = false}) {
-    final pointsToWrite = _beginFlush(force: force);
-    if (pointsToWrite == null) return;
-    _appendTrackPointsToInProgressFile(pointsToWrite)
-        .then((_) {
-          _removeFirstTrackPoints(pointsToWrite.length);
-        })
-        .catchError((e) {
-          // Leave points in memory so the next flush can retry.
-          print('Error saving in-progress workout: $e');
-        })
-        .whenComplete(() {
-          _isWritingInProgress = false;
-        });
+    if (_pendingFlush != null || trackPoints.isEmpty) return;
+    if (!force && trackPoints.length < _flushIntervalTrackPoints) return;
+    final points = _snapshotTrackPoints();
+    _pendingFlush = _storageZone.run(
+      () => _appendTrackPointsToInProgressFile(points)
+          .then((_) => _removeFirstTrackPoints(points.length))
+          .catchError((Object error) {
+            // Keep this batch in memory for the next checkpoint or export.
+            debugPrint('Error saving in-progress workout: $error');
+          })
+          .whenComplete(() => _pendingFlush = null),
+    );
   }
 
   Future<void> _flushInProgressTrackPoints({bool force = false}) async {
-    final pointsToWrite = _beginFlush(force: force);
-    if (pointsToWrite == null) return;
-    try {
-      await _appendTrackPointsToInProgressFile(pointsToWrite);
-      _removeFirstTrackPoints(pointsToWrite.length);
-    } catch (e) {
-      print('Error saving in-progress workout: $e');
-    } finally {
-      _isWritingInProgress = false;
-    }
+    await _pendingFlush;
+    _scheduleInProgressFlush(force: force);
+    await _pendingFlush;
   }
 
   Future<List<TrackPoint>> _readInProgressTrackPoints() async {
@@ -468,6 +475,7 @@ class WorkoutController extends ChangeNotifier {
   }
 
   Future<List<TrackPoint>> getExportTrackPoints() async {
+    await _pendingFlush;
     final storedPoints = await _readInProgressTrackPoints();
     if (storedPoints.isEmpty) {
       return List<TrackPoint>.from(trackPoints);
@@ -501,6 +509,7 @@ class WorkoutController extends ChangeNotifier {
   }
 
   Future<void> clearInProgressFile() async {
+    await _pendingFlush;
     final existingPath = _inProgressFilePath;
     _inProgressFilePath = null;
     await WorkoutStorage.saveInProgressFilePath(null, riderId: _riderId);
@@ -517,7 +526,16 @@ class WorkoutController extends ChangeNotifier {
       isPlaying = false;
       progressTimer?.cancel();
       _resetSimulationParameters();
+      if (!_isDisposed) notifyListeners();
+      if (_executionFtp != null) await _flushInProgressTrackPoints(force: true);
     } else {
+      // The finish screen rewinds its progress bar. Pressing Play again starts
+      // a new recording with its own dates and prescriptions.
+      if (progressPosition == 0 && _workoutProgressTime > 0) {
+        _resetProgress();
+        await clearInProgressFile();
+      }
+      _freezeCoachPrescription();
       // Only reset these values if we're at the start of the workout
       if (progressPosition == 0) {
         _totalDistance = 0;
@@ -529,18 +547,18 @@ class WorkoutController extends ChangeNotifier {
         _lastTrackPointTime = 0;
       }
       // Replaying a completed workout can start at zero without reloading it.
-      if (progressPosition == 0 || _workoutStartTime == null) {
-        _workoutStartTime = clock.now();
-      }
+      _workoutStartTime ??= clock.now().subtract(
+        Duration(
+          milliseconds: (1000 * (_workoutProgressTime - _skippedTime)).round(),
+        ),
+      );
       await _prepareInProgressFile();
       isPlaying = true;
       _updateTargetPower(force: true, resetSimulationFirst: true);
       startProgress();
+      if (!_isDisposed) notifyListeners();
     }
-    _saveWorkoutState(force: true);
-    if (!_isDisposed) {
-      notifyListeners();
-    }
+    await _saveWorkoutState(force: true);
   }
 
   Future<void> stopWorkout() async {
@@ -548,7 +566,7 @@ class WorkoutController extends ChangeNotifier {
     progressTimer?.cancel();
     _releaseWorkoutControl();
     await _flushInProgressTrackPoints(force: true);
-    _saveWorkoutState(force: true);
+    await _saveWorkoutState(force: true);
     if (!_isDisposed) {
       notifyListeners();
     }
@@ -562,6 +580,12 @@ class WorkoutController extends ChangeNotifier {
     for (int i = 0; i < segments.length; i++) {
       if (_workoutProgressTime >= segmentStartTime &&
           _workoutProgressTime < segmentStartTime + segments[i].duration) {
+        if (_executionFtp != null) {
+          _skippedRanges.add((
+            start: _workoutProgressTime.floor(),
+            end: (segmentStartTime + segments[i].duration).round(),
+          ));
+        }
         // If this is the last segment, stop the workout
         if (i == segments.length - 1) {
           // Completing the route by skipping must not count its remaining
@@ -577,7 +601,7 @@ class WorkoutController extends ChangeNotifier {
           _releaseWorkoutControl();
           // Play workout end sound.
           workoutSoundGenerator.workoutEndSound();
-          _saveWorkoutState();
+          _saveWorkoutState(force: true);
           if (!_isDisposed) {
             notifyListeners();
           }
@@ -609,7 +633,7 @@ class WorkoutController extends ChangeNotifier {
         progressPosition = _workoutProgressTime / totalDuration;
         _updateTargetPower();
 
-        _saveWorkoutState();
+        _saveWorkoutState(force: true);
         if (!_isDisposed) {
           notifyListeners();
         }
@@ -631,6 +655,77 @@ class WorkoutController extends ChangeNotifier {
         DateTime.fromMillisecondsSinceEpoch(state['timestamp'] as int),
       );
     }
+  }
+
+  /// Keep today's prescription even when the rider has picked another workout.
+  void setCoachPrescription(String? content) {
+    if (_riderId == null ||
+        _isDisposed ||
+        isPlaying ||
+        _workoutStartTime != null ||
+        _inProgressFilePath != null ||
+        _workoutProgressTime > 0 ||
+        _executionFtp != null)
+      return;
+    final day = _localDay(clock.now());
+    if (_coachPrescription == content && _prescriptionDay == day) return;
+    _coachPrescription = content;
+    _prescriptionDay = day;
+    if (_currentWorkoutContent != null) _saveWorkoutState(force: true);
+  }
+
+  void _freezeCoachPrescription() {
+    if (_workoutStartTime == null &&
+        _inProgressFilePath == null &&
+        _workoutProgressTime == 0 &&
+        _prescriptionDay == _localDay(clock.now()) &&
+        _coachPrescription != null) {
+      _executionFtp = ftpValue;
+    }
+  }
+
+  void _restoreCoachingState(Map<String, dynamic> state) {
+    final coaching = state['coaching'];
+    _coachPrescription = coaching is Map
+        ? coaching['content'] as String?
+        : null;
+    _prescriptionDay = coaching is Map ? coaching['day'] as int? : null;
+    _executionFtp = coaching is Map
+        ? (coaching['ftp'] as num?)?.toDouble()
+        : null;
+    _workoutStartTime = coaching is Map
+        ? DateTime.tryParse(coaching['started'] as String? ?? '')
+        : null;
+    _skippedRanges.clear();
+    if (coaching is Map && coaching['skips'] is List) {
+      for (final pair in coaching['skips']) {
+        if (pair case [int start, int end])
+          _skippedRanges.add((start: start, end: end));
+      }
+    }
+  }
+
+  CoachExecutionResult? coachExecutionFor(List<TrackPoint> points) {
+    final prescription = _coachPrescription;
+    final selected = _currentWorkoutContent;
+    final ftp = _executionFtp;
+    if (prescription == null ||
+        selected == null ||
+        ftp == null ||
+        points.isEmpty)
+      return null;
+    return CoachExecutionResult.evaluate(
+      prescribedContent: prescription,
+      selectedContent: selected,
+      ftp: ftp,
+      powerBySecond: {
+        for (final point in points)
+          if (point.workoutSecond != null && point.measuredWatts != null)
+            point.workoutSecond!: point.measuredWatts!.toDouble(),
+      },
+      progressSeconds: _workoutProgressTime.floor(),
+      skippedRanges: _skippedRanges,
+    );
   }
 
   /// Applies the current calendar/coach pick while the rider is choosing a
@@ -751,6 +846,8 @@ class WorkoutController extends ChangeNotifier {
 
   void _resetProgress() {
     _workoutStartTime = null;
+    _executionFtp = null;
+    _skippedRanges.clear();
     _isCountingDown = false;
     progressPosition = 0;
     actualPowerPoints = {};
@@ -839,7 +936,9 @@ class WorkoutController extends ChangeNotifier {
     if (_workoutStartTime == null) {
       // For resumed workouts, calculate the effective start time by subtracting progress
       _workoutStartTime = clock.now().subtract(
-        Duration(milliseconds: (_workoutProgressTime * 1000).round()),
+        Duration(
+          milliseconds: ((_workoutProgressTime - _skippedTime) * 1000).round(),
+        ),
       );
     }
 
@@ -908,8 +1007,18 @@ class WorkoutController extends ChangeNotifier {
       // Store track point every second based on workout progress time
       while (_workoutProgressTime - _lastTrackPointTime >= 1.0) {
         final double nextPointTime = _lastTrackPointTime + 1.0;
+        final sample = deviceData.lastMeasuredPower;
+        // A delayed timer can emit several points in one tick. Only attribute
+        // fresh sensor data to the second actually being observed.
+        final measured =
+            _executionFtp != null &&
+            sample != null &&
+            now.difference(sample.time).inSeconds.abs() < 3 &&
+            _workoutProgressTime - nextPointTime < 1;
         final timestamp = (_workoutStartTime ?? now).add(
-          Duration(milliseconds: (nextPointTime * 1000).round()),
+          Duration(
+            milliseconds: ((nextPointTime - _skippedTime) * 1000).round(),
+          ),
         );
 
         trackPoints.add(
@@ -923,6 +1032,10 @@ class WorkoutController extends ChangeNotifier {
             cadence: currentCadence,
             power: currentPower.round(),
             speed: speedMps,
+            workoutSecond: _executionFtp == null
+                ? null
+                : nextPointTime.floor() - 1,
+            measuredWatts: measured ? sample.watts : null,
           ),
         );
         _lastTrackPointTime = nextPointTime;
@@ -1007,6 +1120,17 @@ class WorkoutController extends ChangeNotifier {
     await WorkoutStorage.saveWorkoutState(
       riderId: _riderId,
       manualSelectionDay: _manualSelectionDay,
+      coaching: {
+        if (_coachPrescription != null) 'content': _coachPrescription,
+        if (_prescriptionDay != null) 'day': _prescriptionDay,
+        if (_executionFtp != null) 'ftp': _executionFtp,
+        if (_workoutStartTime != null)
+          'started': _workoutStartTime!.toIso8601String(),
+        if (_skippedRanges.isNotEmpty)
+          'skips': [
+            for (final range in _skippedRanges) [range.start, range.end],
+          ],
+      },
       workoutContent: _currentWorkoutContent,
       progressPosition: progressPosition,
       workoutProgressTime: _workoutProgressTime,

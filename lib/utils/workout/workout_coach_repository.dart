@@ -16,10 +16,14 @@ import 'workout_coach_recovery.dart';
 import 'workout_lobby_choice.dart';
 import 'workout_storage.dart';
 
+typedef _LocalHistory = ({List<CoachRide> rides, bool hasFiles});
+
 class CoachData {
   const CoachData({
     required this.history,
     required this.candidates,
+    this.riderId = RiderProfiles.primary,
+    this.hasLocalRides = false,
     this.account = 'local',
     CoachGoal? goal,
     this.incomplete = false,
@@ -45,13 +49,27 @@ class CoachData {
   CoachGoal get goal =>
       _legacyGoal ?? _configuration?.goal ?? CoachGoal.consistent;
   final bool incomplete, needsReconnect;
+  final String riderId;
+  final bool hasLocalRides;
+
+  bool get hasRiderData =>
+      hasLocalRides ||
+      history.isNotEmpty ||
+      powerProfile != null ||
+      (wellness?.any(
+            (row) =>
+                row.hasRecovery ||
+                (row.fitness ?? 0) > 0 ||
+                (row.fatigueLoad ?? 0) > 0,
+          ) ??
+          false);
 }
 
 class WorkoutCoachRepository {
   @visibleForTesting
   static http.Client Function() createClient = http.Client.new;
   static final changes = ValueNotifier<int>(0);
-  static Future<List<CoachRide>>? _local;
+  static Future<_LocalHistory?>? _local;
   static DateTime? _localAt;
   static double? _localFtp;
   static String? _localRider, _candidateRider;
@@ -115,7 +133,10 @@ class WorkoutCoachRepository {
       _localRider = prefs.riderId;
       _localFtp = ftp;
       _localAt = now;
-      _local = _loadLocal(ftp, prefs.riderId).catchError((_) => <CoachRide>[]);
+      _local = _loadLocal(
+        ftp,
+        prefs.riderId,
+      ).then<_LocalHistory?>((value) => value, onError: (Object _) => null);
     }
     if (_candidates == null ||
         _candidateRider != prefs.riderId ||
@@ -135,13 +156,13 @@ class WorkoutCoachRepository {
             _pendingRemote.remove(key);
           }));
     }
-    final results = await Future.wait<Object>([
+    final results = await Future.wait<Object?>([
       localPending,
       candidatesPending,
     ]);
-    final local = results[0] as List<CoachRide>;
+    final local = results[0] as _LocalHistory?;
     final candidates = [...results[1] as List<CoachCandidate>];
-    var history = [...local];
+    var history = [...?local?.rides];
     var note = 'Saved rides on this device';
     var incomplete = hasToken && !connected;
     var reconnect = hasToken && !connected;
@@ -221,12 +242,14 @@ class WorkoutCoachRepository {
     // Same ZWO in multiple libraries should not dominate the shortlist.
     final seen = <String>{};
     return CoachData(
+      riderId: prefs.riderId,
+      hasLocalRides: local?.hasFiles ?? false,
       history: history,
       candidates: candidates.where((c) => seen.add(c.choice.content)).toList(),
       account: account,
       goal: config.goal,
       configuration: config,
-      incomplete: incomplete,
+      incomplete: incomplete || local == null,
       needsReconnect: reconnect,
       note: note,
       wellness: wellness,
@@ -263,9 +286,9 @@ class WorkoutCoachRepository {
     }
   }
 
-  static Future<List<CoachRide>> _loadLocal(double ftp, String riderId) async {
+  static Future<_LocalHistory> _loadLocal(double ftp, String riderId) async {
     final dir = await RiderProfiles.documents(riderId: riderId);
-    return compute(readCoachHistory, {
+    return compute(_readLocalHistory, {
       'directory': dir.path,
       'ftp': ftp,
       'now': DateTime.now().millisecondsSinceEpoch,
@@ -514,18 +537,73 @@ List<CoachRide> parseIntervalsCoachRides(List<dynamic> rows) {
 
 /// File decoding and rolling power calculations never run on the UI isolate.
 /// Sidecars are invalidated by file modification time; no thumbnails are made.
-List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
+List<CoachRide> readCoachHistory(Map<String, dynamic> args) =>
+    _readLocalHistory(args).rides;
+
+Map<String, dynamic> _powerSummary(Map<int, double?> samples, int seconds) {
+  final sorted = samples.keys.toList()..sort();
+  final powers = <double>[];
+  for (var i = 0; i < sorted.length; i++) {
+    final watts = samples[sorted[i]];
+    if (watts == null) continue;
+    final span = i + 1 < sorted.length
+        ? (sorted[i + 1] - sorted[i]).clamp(1, 5)
+        : 1;
+    powers.addAll(List.filled(span, watts));
+  }
+  // A brief burst of telemetry cannot estimate the load of a whole ride.
+  final np = powers.isNotEmpty && powers.length >= seconds * .8
+      ? normalizedPower(powers)
+      : null;
+  powers.sort((a, b) => b.compareTo(a));
+  return {
+    'np': np,
+    if (powers.length >= 180) 'power180': powers[179],
+    if (powers.length >= 600) 'power600': powers[599],
+  };
+}
+
+/// Keep app-recorded rides in local coaching history when only GPX export succeeds.
+Future<void> cacheFallbackGpxRide(
+  File gpx,
+  List<RecordMessage> records,
+  double ftp,
+) async {
+  final start = records.first.timestamp!;
+  final seconds = (records.last.timestamp! - start) ~/ 1000;
+  final summary = {
+    'version': 2,
+    'modified': (await gpx.stat()).modified.millisecondsSinceEpoch,
+    'start': DateTime.fromMillisecondsSinceEpoch(start).toIso8601String(),
+    'seconds': seconds,
+    'ftp': ftp,
+    ..._powerSummary({
+      for (final record in records)
+        record.timestamp! ~/ 1000: record.power?.toDouble(),
+    }, seconds),
+  };
+  await File(
+    '${gpx.path}.coach.json',
+  ).writeAsString(jsonEncode(summary), flush: true);
+}
+
+_LocalHistory _readLocalHistory(Map<String, dynamic> args) {
   final directory = Directory(
     '${args['directory']}${Platform.pathSeparator}workouts',
   );
-  if (!directory.existsSync()) return [];
+  if (!directory.existsSync()) return (rides: <CoachRide>[], hasFiles: false);
   final now = DateTime.fromMillisecondsSinceEpoch(args['now'] as int);
   final cutoff = now.subtract(const Duration(days: 35));
   final ftp = args['ftp'] as double;
   final rides = <CoachRide>[];
+  var hasFiles = false;
   for (final file in directory.listSync().whereType<File>().where(
-    (f) => f.path.toLowerCase().endsWith('.fit'),
+    (f) =>
+        f.path.toLowerCase().endsWith('.fit') ||
+        (f.path.toLowerCase().endsWith('.gpx') &&
+            File('${f.path}.coach.json').existsSync()),
   )) {
+    hasFiles = true;
     try {
       final stat = file.statSync();
       final cacheFile = File('${file.path}.coach.json');
@@ -549,16 +627,16 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
           fileDay.isBefore(cutoff.subtract(const Duration(days: 1))))
         continue;
       if (summary == null) {
+        if (file.path.toLowerCase().endsWith('.gpx')) continue;
         final fit = FitFile.fromBytes(file.readAsBytesSync());
         SessionMessage? session;
-        final samples = <int, double>{};
+        final samples = <int, double?>{};
         for (final record in fit.records) {
           final msg = record.message;
           if (msg is SessionMessage) session = msg;
-          if (msg is RecordMessage &&
-              msg.timestamp != null &&
-              msg.power != null)
-            samples[msg.timestamp! ~/ 1000] = msg.power!.toDouble();
+          if (msg is RecordMessage && msg.timestamp != null) {
+            samples[msg.timestamp! ~/ 1000] = msg.power?.toDouble();
+          }
         }
         if (session?.startTime == null) continue;
         final start = DateTime.fromMillisecondsSinceEpoch(session!.startTime!);
@@ -569,29 +647,13 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
                 ? 0
                 : (session.timestamp! - session.startTime!) ~/ 1000);
         if (seconds <= 0) continue;
-        final sorted = samples.keys.toList()..sort();
-        // Missing seconds remain unknown; do not turn long pauses into zeros.
-        final powers = <double>[];
-        for (var i = 0; i < sorted.length; i++) {
-          final span = i + 1 < sorted.length
-              ? (sorted[i + 1] - sorted[i]).clamp(1, 5)
-              : 1;
-          powers.addAll(List.filled(span, samples[sorted[i]]!));
-        }
-        final np =
-            session.normalizedPower?.toDouble() ??
-            (powers.isEmpty ? null : normalizedPower(powers));
-        // Keep the power reached for at least 3 and 10 cumulative minutes.
-        // These remain usable when the rider changes their fallback FTP.
-        powers.sort((a, b) => b.compareTo(a));
         summary = {
           'version': 2,
           'modified': stat.modified.millisecondsSinceEpoch,
           'start': start.toIso8601String(),
           'seconds': seconds,
-          'np': np,
-          if (powers.length >= 180) 'power180': powers[179],
-          if (powers.length >= 600) 'power600': powers[599],
+          ..._powerSummary(samples, seconds),
+          if (session.normalizedPower != null) 'np': session.normalizedPower,
           'ftp': session.thresholdPower,
           'tss': session.trainingStressScore,
         };
@@ -603,7 +665,21 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
       }
       final start = DateTime.parse(summary['start'] as String);
       if (start.isBefore(cutoff) || start.isAfter(now)) continue;
+      CoachExecutionResult? execution;
+      try {
+        final sidecar = File('${file.path}.execution.json');
+        if (sidecar.existsSync()) {
+          execution = CoachExecutionResult.fromJson(
+            jsonDecode(sidecar.readAsStringSync()),
+          );
+        }
+      } on FormatException {
+        // The FIT ride still counts if the optional execution record is damaged.
+      } on FileSystemException {
+        // The rider may have removed the record during the scan.
+      }
       final seconds = (summary['seconds'] as num).toInt();
+      if (seconds <= 0) continue;
       final recordedFtp = (summary['ftp'] as num?)?.toDouble();
       final threshold = recordedFtp != null && recordedFtp > 0
           ? recordedFtp
@@ -618,6 +694,7 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
       rides.add(
         CoachRide(
           id: file.path,
+          execution: execution,
           start: start,
           seconds: seconds,
           tss: tss?.toDouble(),
@@ -637,5 +714,5 @@ List<CoachRide> readCoachHistory(Map<String, dynamic> args) {
       /* A broken export must not prevent other rides from loading. */
     }
   }
-  return rides;
+  return (rides: rides, hasFiles: hasFiles);
 }

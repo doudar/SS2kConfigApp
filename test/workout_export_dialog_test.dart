@@ -308,11 +308,16 @@ void main() {
         tester,
         const WorkoutSavedDialog(
           filePath: path,
+          executionSummary: 'Completed 3 of 4 prescribed intervals.',
           uploadResults: {'Strava': true, 'Intervals.icu': false},
         ),
         onResult: (value) => result = value,
       );
       expect(find.text('workout_2026-09-04T12-00-00.fit'), findsOneWidget);
+      expect(
+        find.text('Completed 3 of 4 prescribed intervals.'),
+        findsOneWidget,
+      );
       expect(find.text('Uploaded to Strava'), findsOneWidget);
       expect(
         find.text(

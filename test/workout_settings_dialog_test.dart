@@ -30,7 +30,11 @@ class _Controller implements WorkoutController {
   double ftpValue = 200;
   String? loaded;
   @override
-  void loadWorkout(String xmlContent, {bool isResume = false}) {
+  void loadWorkout(
+    String xmlContent, {
+    bool isResume = false,
+    bool automatic = false,
+  }) {
     loaded = xmlContent;
   }
 

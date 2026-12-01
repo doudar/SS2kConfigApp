@@ -729,6 +729,7 @@ class DeviceData {
   final ValueNotifier<int> transportRevision = ValueNotifier(0);
   ValueNotifier<bool> charReceived = ValueNotifier(false);
   DateTime? lastFtmsUpdate;
+  ({DateTime time, int watts})? lastMeasuredPower;
   StreamSubscription<bool>? isConnectingSubscription;
   StreamSubscription<bool>? isDisconnectingSubscription;
 
@@ -1850,6 +1851,7 @@ class DeviceData {
     // only an explicit disconnect or clearing scan results clears these choices.
     _applyStreamedFoundDevices(const <BleScanDevice>[]);
     lastFtmsUpdate = null;
+    lastMeasuredPower = null;
     ftmsData = FtmsData(targetERG: ftmsData.targetERG, mode: ftmsData.mode);
     _ftmsRecoveryInProgress = false;
     _lastFtmsRecoveryAttempt = null;
@@ -3200,6 +3202,11 @@ class DeviceData {
       }
 
       lastFtmsUpdate = DateTime.now();
+      if ((flags & (1 << 6)) != 0) {
+        lastMeasuredPower = watts >= 0 && watts < 0x7fff
+            ? (time: lastFtmsUpdate!, watts: watts)
+            : null;
+      }
       ftmsData.speed = speed;
       ftmsData.watts = watts;
       ftmsData.cadence = cadence;

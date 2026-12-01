@@ -68,6 +68,7 @@ class CoachPrescriptionProfile {
     double maxTss = double.infinity,
     double maxIntensity = double.infinity,
     double maxPeak = double.infinity,
+    int? maxIntervalSeconds,
   }) {
     if (advice.rest ||
         advice.candidate == null ||
@@ -215,13 +216,20 @@ class CoachPrescriptionProfile {
           );
         },
       );
-      return CoachCandidate.fromChoice(
+      final adjusted =
+          CoachCandidate.fromChoice(
             WorkoutLobbyChoice(
               content: builder.buildDocument().toXmlString(),
               source: '${original.choice.source} · ${settings.label}',
             ),
           ) ??
           original;
+      // A changed power anchor can turn part of an aerobic lead-in into
+      // interval work. Keep the bounded prescription if that happens.
+      return maxIntervalSeconds != null &&
+              adjusted.intervalWorkSeconds > maxIntervalSeconds
+          ? original
+          : adjusted;
     }
 
     final candidate = usable ? adapt(advice.candidate!) : advice.candidate!;
@@ -240,6 +248,8 @@ class CoachPrescriptionProfile {
     final model = settings.label.toLowerCase();
     final explanation = !usable
         ? 'Using FTP until your $model data is available.'
+        : identical(candidate, advice.candidate) && maxIntervalSeconds != null
+        ? 'Using FTP today to stay within your interval work limit.'
         : target == advice.recommendedTss
         ? 'Targets use $model.'
         : 'Your $model adjusts this workout to about ${target.round()} TSS.';

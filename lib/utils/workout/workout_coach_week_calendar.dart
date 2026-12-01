@@ -16,6 +16,7 @@ Stream<WeekCalendar> readCoachWeekCalendar({
   required String riderId,
   required String account,
   required DateTime now,
+  int days = 7,
   bool cachedOnly = false,
   http.Client Function() createClient = http.Client.new,
 }) async* {
@@ -33,7 +34,7 @@ Stream<WeekCalendar> readCoachWeekCalendar({
     return;
   }
   final from = coachCalendarDate(now);
-  final to = coachCalendarDate(now, 6);
+  final to = coachCalendarDate(now, days - 1);
   WeekCalendar calendarFrom(List rows) {
     final entries = <DateTime, List<WorkoutLobbyChoice>>{};
     for (final row in rows.whereType<Map>()) {
@@ -62,6 +63,9 @@ Stream<WeekCalendar> readCoachWeekCalendar({
       if (!age.isNegative && age <= const Duration(days: 2)) {
         yield calendarFrom(cached['rows'] as List);
         if (cached['from'] == _isoDay(from) &&
+            (cached['to'] as String? ?? _isoDay(coachCalendarDate(from, 6)))
+                    .compareTo(_isoDay(to)) >=
+                0 &&
             age < const Duration(minutes: 15))
           return;
       }
@@ -119,6 +123,7 @@ Stream<WeekCalendar> readCoachWeekCalendar({
       key,
       jsonEncode({
         'from': _isoDay(from),
+        'to': _isoDay(to),
         'updated': now.millisecondsSinceEpoch,
         'rows': rows,
       }),

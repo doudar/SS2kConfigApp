@@ -48,6 +48,128 @@ final choices = [
 ];
 
 void main() {
+  group('interval execution feedback', () {
+    CoachRide attempt(
+      CoachExecutionStatus status, {
+      int days = 4,
+      double tss = 50,
+      int unknown = 0,
+    }) => CoachRide(
+      id: 'attempt',
+      start: now.subtract(Duration(days: days)),
+      seconds: 3600,
+      tss: tss,
+      hasQualityEfforts: true,
+      execution: CoachExecutionResult(
+        status: status,
+        plannedIntervals: 4,
+        completedIntervals: status == CoachExecutionStatus.completed ? 4 : 2,
+        unknownIntervals: unknown,
+        peakTargetFraction: .93,
+        prescribedSession: CoachSession.longIntervals,
+        plannedWorkSeconds: 1200,
+        completedWorkSeconds: status == CoachExecutionStatus.completed
+            ? 1200
+            : 600,
+      ),
+    );
+    CoachAdvice prescribe(
+      CoachRide attempted, {
+      List<CoachRide> projected = const [],
+      List<CoachCandidate> library = const [],
+    }) => WorkoutCoach.recommend(
+      history: [...baseline(), ride(2, 40), ride(6, 40), attempted],
+      now: now,
+      configuration: const CoachConfiguration(
+        methodology: CoachMethodology.sweetSpot,
+      ),
+      target: CoachRange(400, 500),
+      projectedRides: projected,
+      candidates: library,
+    );
+    test(
+      'the next comparable set respects the completed or partial work dose',
+      () {
+        final full = prescribe(attempt(CoachExecutionStatus.completed));
+        expect(full.candidate!.session, CoachSession.longIntervals);
+        expect(
+          full.candidate!.intervalWorkSeconds,
+          inInclusiveRange(601, 1260),
+        );
+        final partial = prescribe(
+          attempt(CoachExecutionStatus.partial),
+          library: [full.candidate!],
+        );
+        expect(partial.candidate!.session, CoachSession.longIntervals);
+        expect(
+          partial.candidate!.choice.content,
+          isNot(full.candidate!.choice.content),
+        );
+        expect(partial.reason, contains('2 of 4'));
+        for (final choice in [partial.candidate!, ...partial.alternatives]) {
+          expect(choice.intervalWorkSeconds, lessThanOrEqualTo(600));
+        }
+      },
+    );
+    test(
+      'stale, uncertain and superseded attempts do not limit the next set',
+      () {
+        for (final advice in [
+          prescribe(attempt(CoachExecutionStatus.partial, days: 11)),
+          prescribe(attempt(CoachExecutionStatus.partial, unknown: 1)),
+          prescribe(
+            attempt(CoachExecutionStatus.partial, days: 9),
+            projected: [ride(5, 75)],
+          ),
+        ]) {
+          expect(advice.reason, isNot(contains('2 of 4')));
+          expect(advice.candidate!.intervalWorkSeconds, greaterThan(600));
+        }
+      },
+    );
+    test('a hard substitute receives actual load credit and recovery', () {
+      final result = prescribe(
+        attempt(CoachExecutionStatus.substituted, days: 0, tss: 110),
+      );
+      expect(result.rest, isTrue);
+      expect(result.weekTss, 190);
+      expect(result.reason, contains('110 TSS'));
+    });
+    test('short HIIT variants respect the cap on hard seconds', () {
+      for (var variant = 0; variant < 5; variant++) {
+        CoachCandidate? build(int cap) => generateCoachWorkout(
+          goal: CoachGoal.performance,
+          session: CoachSession.shortHiit,
+          easy: false,
+          targetTss: 35,
+          maxSeconds: 3600,
+          maxIntensity: .96,
+          maxPeak: 1.25,
+          maxTss: 45,
+          variation: variant,
+          maxIntervalSeconds: cap,
+        );
+        expect(build(150), isNull);
+        final result = build(360)!;
+        expect(result.intervalWorkSeconds, inInclusiveRange(180, 360));
+        expect(result.session, CoachSession.shortHiit);
+      }
+    });
+    test(
+      'remote load and local execution survive dedupe and cache roundtrip',
+      () {
+        final local = attempt(CoachExecutionStatus.partial);
+        final remote = ride(4, 58, id: 'remote', remote: true);
+        final merged = WorkoutCoach.mergeRides([local, remote]).single;
+        final cached = CoachRide.fromJson(merged.toJson());
+        expect(cached.tss, 58);
+        expect(cached.execution?.completedWorkSeconds, 600);
+        expect(cached.execution?.status, CoachExecutionStatus.partial);
+        expect(CoachRide.fromJson(remote.toJson()).execution, isNull);
+      },
+    );
+  });
+
   test('a weekly training slot rotates through different aerobic formats', () {
     final names = <String>{};
     for (var week = 0; week < 7; week++) {

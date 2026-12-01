@@ -21,6 +21,8 @@ The coach merges local FIT and Intervals.icu summaries for the same activity. A 
 
 Current fitness and fatigue from Intervals.icu provide a load baseline. An explicit weekly target takes precedence. With sufficient local history the coach can derive a range from the four weeks preceding the current seven-day window. Missing TSS stays unknown.
 
+When a rider starts an in-app workout, the app remembers the coach or calendar workout prescribed for that day and the rider’s FTP. On save, it compares measured power with the work intervals and shows the result. Skipping a repetition or ending early counts toward partial completion. Missing power can leave a repetition unscored. Choosing another workout records a substitution. The substitute contributes its own recorded duration, load, and intensity. Imported activities with no matching local recording still contribute to training history.
+
 Only today's Intervals.icu wellness row is used for current readiness. The fitness model requires positive fitness (CTL) and an available fatigue (ATL) value. Form is `CTL − ATL` and relative form is `form / CTL`. [Recovery rules](../lib/utils/workout/workout_coach_recovery.dart)
 
 | Result | Rule |
@@ -51,6 +53,8 @@ For example, a rested performance rider with a history of 50 TSS sessions can re
 Cycling trials have used a large share of easy riding alongside targeted quality sessions and have found adaptations from both shorter and longer intervals. These findings inform the separation of easy and demanding days and the choice of interval formats. [Neal et al., 2013](https://doi.org/10.1152/japplphysiol.00652.2012) · [Rønnestad et al., 2015](https://pubmed.ncbi.nlm.nih.gov/24382021/)
 
 ## Rider time preferences
+
+The **Training calendar** opens on today and shows one week per page through the corresponding date next month, using the last day of shorter months. Each page shows calendar dates, the training phases covered, scheduled workouts, and forecast ride time. Future days assume the preceding rides go ahead. Riders can inspect or load a workout from a later week. Recorded rides feed the next forecast when they return to the calendar.
 
 The coach subtracts completed riding from the local day’s preferred minutes. Monday defaults to flexible rest. With Push further, Sunday off and adequate training history and recovery can free Monday for a ride. Choosing **Rest day** for Monday makes the day off fixed. Tuesday through Friday default to 45 minutes. Saturday and Sunday default to 90 minutes each. A weekday can inherit the daily preference, have its own duration, reserve a rest day, or use **Coach decides** to leave its duration open. When fewer than five preferred minutes remain, the coach suggests rest. The maximum per session applies separately to every suggested ride, including alternatives, warm-up, recoveries and cooldown.
 

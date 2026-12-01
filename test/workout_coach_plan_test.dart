@@ -8,6 +8,7 @@ import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_card.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_lobby_choice.dart';
+import 'package:ss2kconfigapp/utils/workout/workout_rider_welcome.dart';
 import 'workout_coach_test.dart' as fixtures;
 
 Map<String, dynamic> plan(String name, {bool freeRide = false}) => {
@@ -24,7 +25,14 @@ Widget app({
   Future<CoachData> Function(double, {bool refreshRemote})? load,
   ValueChanged<WorkoutLobbyChoice>? onSelect,
   ValueChanged<WorkoutLobbyChoice?>? onDefaultChanged,
+  ValueChanged<WorkoutLobbyChoice?>? onPrescriptionChanged,
   Widget Function(BuildContext, Widget)? builder,
+  VoidCallback? onSetupRider,
+  Future<WorkoutLobbyChoice?> Function({
+    required String riderId,
+    required DateTime day,
+  })?
+  randomLibraryWorkout,
   CoachData? data,
   double ftp = 200,
 }) => MaterialApp(
@@ -35,7 +43,11 @@ Widget app({
         ftp: ftp,
         onSelect: onSelect ?? (_) {},
         onDefaultChanged: onDefaultChanged,
+        onPrescriptionChanged: onPrescriptionChanged,
         builder: builder,
+        onSetupRider: onSetupRider,
+        randomLibraryWorkout:
+            randomLibraryWorkout ?? WorkoutLobbyChoice.randomLibraryWorkout,
         onBrowse: () {},
         isConnected: isConnected ?? () async => true,
         reconnect: reconnect ?? (_) async {},
@@ -59,6 +71,91 @@ Widget app({
 );
 
 void main() {
+  testWidgets(
+    'empty rider sees setup and gets a library workout after checks finish',
+    (tester) async {
+      const empty = CoachData(
+        riderId: 'empty-rider',
+        history: [],
+        candidates: [],
+      );
+      final remote = Completer<CoachData>();
+      final pick = Completer<WorkoutLobbyChoice?>();
+      final defaults = <WorkoutLobbyChoice?>[];
+      final prescriptions = <WorkoutLobbyChoice?>[];
+      var reads = 0;
+      Map<String, dynamic>? calendar;
+      await tester.pumpWidget(
+        app(
+          loadToday: () async => calendar,
+          onSetupRider: () {},
+          onDefaultChanged: defaults.add,
+          onPrescriptionChanged: prescriptions.add,
+          load: (_, {bool refreshRemote = false}) async =>
+              refreshRemote ? remote.future : empty,
+          randomLibraryWorkout: ({required riderId, required day}) {
+            expect(riderId, 'empty-rider');
+            reads++;
+            return pick.future;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutRiderWelcome), findsNothing);
+      expect(defaults, isEmpty);
+      remote.complete(empty);
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutRiderWelcome), findsOneWidget);
+      expect(find.text('Take a rest day'), findsNothing);
+      expect(defaults, isEmpty);
+      final library = fixtures.choices.first.choice;
+      pick.complete(library);
+      await tester.pumpAndSettle();
+      expect(defaults, [library]);
+      expect(prescriptions, [null]);
+      calendar = plan('Scheduled ride');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutRiderWelcome), findsNothing);
+      expect(defaults.last?.name, 'Scheduled ride');
+      expect(prescriptions.last?.name, 'Scheduled ride');
+      expect(reads, 1);
+    },
+  );
+
+  testWidgets(
+    'a failed sync or older saved ride does not trigger a first-rider prompt',
+    (tester) async {
+      var hasFiles = false;
+      await tester.pumpWidget(
+        app(
+          loadToday: () async => null,
+          onSetupRider: () {},
+          onDefaultChanged: (_) {},
+          randomLibraryWorkout: ({required riderId, required day}) async => fail(
+            'A returning rider or failed sync must not use a random default',
+          ),
+          load: (_, {bool refreshRemote = false}) async {
+            if (refreshRemote && !hasFiles) throw StateError('offline');
+            return CoachData(
+              history: [],
+              candidates: [],
+              hasLocalRides: hasFiles,
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutRiderWelcome), findsNothing);
+      hasFiles = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkoutRiderWelcome), findsNothing);
+    },
+  );
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(

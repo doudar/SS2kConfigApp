@@ -43,6 +43,7 @@ class ArcadeWorkoutView extends StatefulWidget {
     this.onOpenMenu,
     this.onOpenPip,
     this.householdRider,
+    this.onSetupRider,
     this.hasDeviceHeader = false,
   });
 
@@ -56,6 +57,7 @@ class ArcadeWorkoutView extends StatefulWidget {
   final Future<void> Function()? onOpenMenu;
   final VoidCallback? onOpenPip;
   final RiderProfile? householdRider;
+  final VoidCallback? onSetupRider;
   final bool hasDeviceHeader;
 
   @override
@@ -124,8 +126,11 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
     }
   }
 
-  void _closeCoach(ArcadeLobbyWorkout? workout) =>
-      Navigator.of(context, rootNavigator: true).pop((workout: workout));
+  void _closeCoach(ArcadeLobbyWorkout? workout, {bool setupRider = false}) =>
+      Navigator.of(
+        context,
+        rootNavigator: true,
+      ).pop((workout: workout, setupRider: setupRider));
 
   Future<void> _openCoach(Widget card) async {
     if (_dialogOpen || !_showLobby || _starting) return;
@@ -133,15 +138,16 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
     _dialogOpen = true;
     _sync();
     try {
-      final result = await showDialog<({ArcadeLobbyWorkout? workout})>(
-        context: context,
-        builder: (_) => WorkoutDialog(
-          title: const Text('Coach'),
-          icon: Icons.insights,
-          showClose: true,
-          content: card,
-        ),
-      );
+      final result =
+          await showDialog<({ArcadeLobbyWorkout? workout, bool setupRider})>(
+            context: context,
+            builder: (_) => WorkoutDialog(
+              title: const Text('Coach'),
+              icon: Icons.insights,
+              showClose: true,
+              content: card,
+            ),
+          );
       if (!mounted ||
           !_showLobby ||
           _starting ||
@@ -149,7 +155,9 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
         return;
       if (result == null) return;
       final workout = result.workout;
-      if (workout == null) {
+      if (result.setupRider) {
+        widget.onSetupRider?.call();
+      } else if (workout == null) {
         widget.onBrowseWorkouts?.call();
       } else {
         _selectWorkout(workout);
@@ -666,8 +674,14 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
                         WorkoutCoachCard(
                           ftp: ride.ftpValue,
                           onDefaultChanged: _applyDefault,
+                          onPrescriptionChanged: (choice) =>
+                              ride.setCoachPrescription(choice?.content),
                           onSelect: _closeCoach,
                           onBrowse: () => _closeCoach(null),
+                          onSetupRider: widget.onSetupRider == null
+                              ? null
+                              : () => _closeCoach(null, setupRider: true),
+                          riderName: widget.householdRider?.name,
                           builder: (_, card) => _toolbar(
                             compact,
                             constraints.maxWidth < 650,
@@ -846,7 +860,7 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
         WorkoutHeaderAction(
           stacked: narrow,
           label: 'Coach',
-          tooltip: 'Coaching plan and week ahead',
+          tooltip: 'Coaching plan and training calendar',
           icon: Icons.insights,
           onPressed: () => _openCoach(coach),
         ),

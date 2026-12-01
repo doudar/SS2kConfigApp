@@ -23,9 +23,12 @@ class WorkoutLobby extends StatefulWidget {
     required this.onSelect,
     required this.onBrowse,
     this.onDefaultChanged,
+    this.onPrescriptionChanged,
     this.automaticSelection = false,
     this.onOpenMenu,
     this.onSetupRider,
+    this.riderName,
+    this.needsRiderSetup = false,
     this.loadChoices,
   });
 
@@ -37,9 +40,12 @@ class WorkoutLobby extends StatefulWidget {
   final ValueChanged<double> onFtp;
   final ValueChanged<WorkoutLobbyChoice> onSelect;
   final ValueChanged<WorkoutLobbyChoice?>? onDefaultChanged;
+  final ValueChanged<WorkoutLobbyChoice?>? onPrescriptionChanged;
   final bool automaticSelection;
   final VoidCallback onBrowse;
   final VoidCallback? onOpenMenu, onSetupRider;
+  final String? riderName;
+  final bool needsRiderSetup;
   final Future<List<WorkoutLobbyChoice>> Function()? loadChoices;
 
   @override
@@ -344,12 +350,15 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
       ftp: widget.ftp,
       onSelect: widget.onSelect,
       onDefaultChanged: widget.onDefaultChanged,
+      onPrescriptionChanged: widget.onPrescriptionChanged,
       onBrowse: widget.onBrowse,
-      builder: (context, card) => _lobby(card),
+      onSetupRider: widget.onSetupRider,
+      riderName: widget.riderName,
+      lobbyBuilder: (context, card, emptyProfile) => _lobby(card, emptyProfile),
     ),
   );
 
-  Widget _lobby(Widget coachCard) => Material(
+  Widget _lobby(Widget coachCard, bool emptyProfile) => Material(
     color: const Color(0xff080f21),
     child: SafeArea(
       top: false,
@@ -369,7 +378,7 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (widget.onSetupRider != null)
+                    if (widget.needsRiderSetup && !emptyProfile)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: ActionChip(
@@ -400,7 +409,11 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
                           ),
                         ],
                       )
-                    else ...[
+                    else if (emptyProfile) ...[
+                      coachCard,
+                      const SizedBox(height: 12),
+                      _selected(),
+                    ] else ...[
                       SizedBox(
                         width: double.infinity,
                         child: SegmentedButton<bool>(
@@ -433,8 +446,8 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
                         ),
                       ],
                     ],
-                    if (width >= 760 || !_coachTab) ...[
-                      const WorkoutAccountPrompt(),
+                    if (width >= 760 || !_coachTab || emptyProfile) ...[
+                      if (!emptyProfile) const WorkoutAccountPrompt(),
                       const SizedBox(height: 26),
                       Wrap(
                         alignment: WrapAlignment.spaceBetween,

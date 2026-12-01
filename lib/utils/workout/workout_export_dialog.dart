@@ -272,9 +272,11 @@ class WorkoutSavedDialog extends StatelessWidget {
     super.key,
     required this.filePath,
     this.uploadResults = const {},
+    this.executionSummary,
   });
   final String filePath;
   final Map<String, bool> uploadResults;
+  final String? executionSummary;
 
   @override
   Widget build(BuildContext context) {
@@ -317,6 +319,10 @@ class WorkoutSavedDialog extends StatelessWidget {
                   filename,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
+                if (executionSummary != null) ...[
+                  const SizedBox(height: 10),
+                  Text(executionSummary!),
+                ],
               ],
             ),
           ),
