@@ -1,108 +1,227 @@
-
 class IntervalsWorkoutConverter {
+  /// Preview/estimation callers can ignore an unimportable workout.
   static String? convertEventToZwo(Map<String, dynamic> workout) {
-    final workoutDoc = workout['workout_doc'];
-    final workoutFile = workout['workout_file'];
-
-    if (workoutDoc == null && workoutFile == null) {
-      return null;
-    }
-
     try {
-      Map<String, dynamic> docToConvert;
-      if (workoutDoc is Map) {
-        docToConvert = Map<String, dynamic>.from(workoutDoc);
-      } else {
-        docToConvert = {
-          'workout_file': workoutFile,
-          'steps': workoutDoc is Map ? workoutDoc['steps'] : null,
-        };
-      }
-
-      docToConvert['name'] ??= workout['name'];
-      docToConvert['description'] ??= workout['description'];
-
-      // Pass through duration metadata so empty-step workouts can use it
-      if (docToConvert['duration'] == null || docToConvert['duration'] == 0) {
-        docToConvert['duration'] ??= workout['moving_time'] ?? workout['planned_duration'] ?? workout['duration'];
-        if (docToConvert['duration'] == 0) {
-          docToConvert['duration'] = workout['moving_time'] ?? workout['planned_duration'] ?? 0;
-        }
-      }
-
-      return IntervalsWorkoutConverter.convertToZwo(docToConvert);
+      return importEventToZwo(workout);
     } catch (_) {
       return null;
     }
   }
 
+  /// Interactive import callers must show the reason before changing selection.
+  static String importEventToZwo(Map<String, dynamic> workout) {
+    final workoutDoc = workout['workout_doc'];
+    final workoutFile = workout['workout_file'];
+    if (workoutDoc == null && workoutFile == null) {
+      _reject('Workout', 'No structured workout or ZWO file is available.');
+    }
+    if (workoutDoc != null &&
+        (workoutDoc is! Map || workoutDoc.keys.any((key) => key is! String))) {
+      _reject('Workout', 'The structured workout document is invalid.');
+    }
+    final doc = workoutDoc is Map
+        ? Map<String, dynamic>.from(workoutDoc)
+        : <String, dynamic>{'workout_file': workoutFile};
+    doc['name'] ??= workout['name'];
+    doc['description'] ??= workout['description'];
+    // Preserve deliberate no-step free rides and their scheduled duration.
+    if (doc['duration'] == null || doc['duration'] == 0) {
+      doc['duration'] =
+          workout['moving_time'] ??
+          workout['planned_duration'] ??
+          workout['duration'] ??
+          doc['duration'];
+    }
+    try {
+      return convertToZwo(doc);
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      _reject('Workout', 'The structured workout contains invalid fields.');
+    }
+  }
+
+  static Never _reject(String location, String reason) {
+    throw FormatException(
+      '$location: $reason '
+      'Use timed power steps or a timed free ride in Intervals.icu, then re-import.',
+    );
+  }
+
+  static int _seconds(dynamic raw, {bool allowZero = false}) {
+    final value = _toNum(raw);
+    if (value == null ||
+        !value.isFinite ||
+        value < 0 ||
+        (!allowZero && value == 0) ||
+        value != value.roundToDouble()) {
+      throw const FormatException('A valid whole-second duration is required.');
+    }
+    return value.toInt();
+  }
+
+  static void _validateStepSemantics(
+    Map<String, dynamic> step,
+    String location,
+  ) {
+    for (final flag in ['maxeffort', 'freeride', 'ramp', 'until_lap_press']) {
+      if (step[flag] != null && step[flag] is! bool) {
+        _reject(location, 'The $flag flag is invalid.');
+      }
+    }
+    if (step['maxeffort'] == true) {
+      _reject(location, 'Max-effort steps are not supported by this importer.');
+    }
+    if (step['until_lap_press'] == true) {
+      _reject(location, 'Until-lap steps are not supported by this importer.');
+    }
+    if (step['distance'] != null) {
+      final distance = _toNum(step['distance']);
+      if (distance == null || !distance.isFinite || distance < 0) {
+        _reject(location, 'The distance is invalid.');
+      }
+      if (distance > 0) {
+        _reject(
+          location,
+          'Distance-based steps are not supported by this importer.',
+        );
+      }
+    }
+  }
 
   /// Converts an Intervals.icu workout document to ZWO format for the workout controller
   static String convertToZwo(Map<String, dynamic> workoutDoc) {
     final workoutFile = workoutDoc['workout_file'];
-    
+
     if (workoutFile is String) {
       // If it's already a ZWO file, return as-is
       if (workoutFile.trim().startsWith('<')) {
         return workoutFile;
       }
     }
-    
+
     // If it's structured data, convert to ZWO format
     final description = workoutDoc['description'] ?? '';
     final name = _deriveWorkoutName(workoutDoc, description);
+    final target = workoutDoc['target']?.toString().toUpperCase();
+    if (target != null && !['POWER', 'W', 'AUTO', 'A'].contains(target)) {
+      _reject(
+        'Workout',
+        'The primary target must be power; HR, pace and unknown targets are unsupported.',
+      );
+    }
     final steps = workoutDoc['steps'] ?? [];
-    
+    if (steps is! List) {
+      _reject('Workout', 'The steps must be a list.');
+    }
+
     // Attempt to find FTP in multiple locations
     num? ftp = _toNum(workoutDoc['ftp']);
     if (ftp == null && workoutDoc['sportSettings'] is Map) {
       ftp = _toNum(workoutDoc['sportSettings']['ftp']);
     }
-    
+
     // Debug print
     print('IntervalsConverter: Converting "$name". Found FTP: $ftp');
-    
+
     final buffer = StringBuffer();
     buffer.writeln('<?xml version="1.0" encoding="UTF-8"?>');
     buffer.writeln('<workout_file>');
     buffer.writeln('  <author>Intervals.icu</author>');
     buffer.writeln('  <name>${_escapeXml(name)}</name>');
-    buffer.writeln('  <description>${_escapeXml(description.toString())}</description>');
+    buffer.writeln(
+      '  <description>${_escapeXml(description.toString())}</description>',
+    );
     buffer.writeln('  <sportType>bike</sportType>');
     buffer.writeln('  <tags/>');
     buffer.writeln('  <workout>');
-    
+
     _emitSteps(buffer, steps, ftp: ftp);
 
-    // If no steps were emitted, create a Free Ride segment
-    if (steps is! List || steps.isEmpty) {
-      final duration = _toNum(workoutDoc['duration'])?.toInt() ?? 0;
+    // An absent/empty list intentionally represents a free ride. Malformed
+    // lists and unsupported workout semantics must never become this default.
+    if (steps.isEmpty) {
+      _validateStepSemantics(workoutDoc, 'Workout');
+      if (workoutDoc['power'] != null ||
+          workoutDoc['hr'] != null ||
+          workoutDoc['pace'] != null ||
+          workoutDoc['ramp'] == true ||
+          workoutFile != null) {
+        _reject('Workout', 'No supported timed steps are available.');
+      }
+      int duration;
+      try {
+        duration = _seconds(workoutDoc['duration'] ?? 0, allowZero: true);
+      } on FormatException catch (error) {
+        _reject('Workout', error.message);
+      }
       buffer.writeln('    <FreeRide Duration="$duration"/>');
     }
-
     buffer.writeln('  </workout>');
     buffer.writeln('</workout_file>');
-    
+
     return buffer.toString();
   }
-  
-  static void _emitSteps(StringBuffer buffer, dynamic steps, {num? ftp}) {
-    if (steps is! List) return;
-    for (final raw in steps) {
-      if (raw is! Map) continue;
-      final step = Map<String, dynamic>.from(raw);
 
-      // Nested group with its own steps (optionally with repeat count). Intervals may use
-      // keys: reps, repeat, repeats, count. The screenshot shows 'reps'.
-      if (step['steps'] is List && (step['duration'] == null || step['power'] == null)) {
-        final repeat = _toNum(step['reps'] ?? step['repeat'] ?? step['repeats'] ?? step['count']);
-        final reps = repeat != null && repeat > 0 ? repeat.toInt() : 1;
-        for (var i = 0; i < reps; i++) {
-          _emitSteps(buffer, step['steps'], ftp: ftp);
-        }
-        continue;
+  static void _emitSteps(
+    StringBuffer buffer,
+    List steps, {
+    num? ftp,
+    String parent = '',
+  }) {
+    for (var index = 0; index < steps.length; index++) {
+      final location = parent.isEmpty
+          ? 'Step ${index + 1}'
+          : '$parent.${index + 1}';
+      final raw = steps[index];
+      if (raw is! Map || raw.keys.any((key) => key is! String)) {
+        _reject(location, 'The step is not a supported object.');
       }
-      _convertSingleStep(buffer, step, ftp: ftp);
+      final step = Map<String, dynamic>.from(raw);
+      _validateStepSemantics(step, location);
+      if (step['steps'] != null) {
+        final children = step['steps'];
+        if (children is! List || children.isEmpty) {
+          _reject(location, 'A repeat group must contain supported steps.');
+        }
+        if (step['power'] != null ||
+            step['freeride'] == true ||
+            step['ramp'] == true) {
+          _reject(
+            location,
+            'A repeat group cannot also define its own power step.',
+          );
+        }
+        final rawRepeat =
+            step['reps'] ?? step['repeat'] ?? step['repeats'] ?? step['count'];
+        int reps;
+        try {
+          reps = _seconds(rawRepeat ?? 1);
+          if (step['duration'] != null)
+            _seconds(step['duration'], allowZero: true);
+        } on FormatException {
+          _reject(location, 'The repeat count or group duration is invalid.');
+        }
+        for (var i = 0; i < reps; i++) {
+          _emitSteps(buffer, children, ftp: ftp, parent: location);
+        }
+      } else {
+        if ([
+          'reps',
+          'repeat',
+          'repeats',
+          'count',
+        ].any((key) => step[key] != null)) {
+          _reject(location, 'A repeat count requires nested steps.');
+        }
+        try {
+          _convertSingleStep(buffer, step, ftp: ftp);
+        } on FormatException catch (error) {
+          _reject(location, error.message);
+        } catch (_) {
+          _reject(location, 'The step contains invalid or unsupported fields.');
+        }
+      }
     }
   }
 
@@ -112,8 +231,34 @@ class IntervalsWorkoutConverter {
     return null;
   }
 
-  static void _convertSingleStep(StringBuffer buffer, Map<String, dynamic> step, {num? ftp}) {
-    final int duration = (_toNum(step['duration'] ?? step['length']) ?? 0).toInt(); // seconds
+  static void _convertSingleStep(
+    StringBuffer buffer,
+    Map<String, dynamic> step, {
+    num? ftp,
+  }) {
+    final duration = _seconds(step['duration'] ?? step['length']);
+
+    final cadence = _extractCadence(step['cadence']);
+
+    final text = step['text']?.toString();
+    final textOffset = _toNum(step['text_offset'])?.toInt() ?? 0;
+    final textDuration = _toNum(step['text_duration'])?.toInt() ?? 10;
+
+    if (step['freeride'] == true) {
+      final freeRideText = _buildTextEventMessage(
+        baseText: text,
+        durationSeconds: duration,
+        isFreeRide: true,
+        cadenceRpm: cadence,
+      );
+      _writeSegmentElement(
+        buffer,
+        'FreeRide',
+        ' Duration="$duration"${cadence != null ? ' Cadence="${cadence.toInt()}"' : ''}',
+        _buildTextEventXml(freeRideText, textOffset, textDuration),
+      );
+      return;
+    }
 
     // Intervals.icu step may have a nested 'power' map or explicit values.
     num? start;
@@ -137,11 +282,31 @@ class IntervalsWorkoutConverter {
     end ??= _toNum(step['power_high']);
     value ??= _toNum(step['power']);
 
+    if (power != null && power is! Map && power is! num && power is! String) {
+      throw const FormatException('The power target has an unsupported shape.');
+    }
     // Zone identifiers (including custom zone strings) are not FTP fractions.
     // Only Intervals can resolve them using the athlete's zone definitions.
     final normalizedUnits = units?.trim().toLowerCase();
     final isPowerZone = normalizedUnits?.replaceAll('_', '') == 'powerzone';
     final needsFtp = isPowerZone || normalizedUnits == 'w';
+    if (!isPowerZone) {
+      final fields = power is Map ? power : {'value': power};
+      for (final raw in [
+        for (final key in ['start', 'low', 'end', 'high', 'value', 'target'])
+          fields[key],
+        step['power_low'],
+        step['power_high'],
+      ]) {
+        if (raw == null) continue;
+        final number = _toNum(raw);
+        if (number == null || !number.isFinite || number < 0) {
+          throw const FormatException(
+            'The power target must contain valid nonnegative numbers.',
+          );
+        }
+      }
+    }
     if (needsFtp && (ftp == null || !ftp.isFinite || ftp <= 0)) {
       throw const FormatException('Power targets require a valid workout FTP.');
     }
@@ -172,6 +337,14 @@ class IntervalsWorkoutConverter {
         );
       }
     }
+    if ((start == null) != (end == null)) {
+      throw const FormatException('Both power range endpoints are required.');
+    }
+    if (value == null && (start == null || end == null)) {
+      throw const FormatException(
+        'A numeric power target or explicit free-ride step is required; HR/pace-only steps are unsupported.',
+      );
+    }
     if (step['ramp'] == true && (start == null || end == null)) {
       throw const FormatException('Intervals ramp endpoints are incomplete.');
     }
@@ -180,7 +353,6 @@ class IntervalsWorkoutConverter {
         throw const FormatException('Intervals power target is invalid.');
       }
     }
-    if (value == null && start != null && end == null) value = start;
 
     double scale(num v) {
       if (needsFtp) {
@@ -198,19 +370,11 @@ class IntervalsWorkoutConverter {
       throw FormatException('Unsupported Intervals power units: $units');
     }
 
-    final cadence = _extractCadence(step['cadence']);
-
-    final isRamp = (step['ramp'] == true) && start != null && end != null;
-    final isFreeRide = step['freeride'] == true || (value != null && value == 0 && (step['freeride'] ?? false));
-
-    final text = step['text']?.toString();
-    final textOffset = _toNum(step['text_offset'])?.toInt() ?? 0;
-    final textDuration = _toNum(step['text_duration'])?.toInt() ?? 10;
-
+    final isRamp = step['ramp'] == true;
     if (isRamp) {
       // Emit a Ramp block with fractional FTP targets
-      final low = scale(start);
-      final high = scale(end);
+      final low = scale(start!);
+      final high = scale(end!);
       final rampText = _buildTextEventMessage(
         baseText: text,
         durationSeconds: duration,
@@ -228,29 +392,13 @@ class IntervalsWorkoutConverter {
       return;
     }
 
-    if (isFreeRide) {
-      final freeRideText = _buildTextEventMessage(
-        baseText: text,
-        durationSeconds: duration,
-        isFreeRide: true,
-        cadenceRpm: cadence,
-      );
-      _writeSegmentElement(
-        buffer,
-        'FreeRide',
-        ' Duration="$duration"${cadence != null ? ' Cadence="${cadence.toInt()}"' : ''}',
-        _buildTextEventXml(freeRideText, textOffset, textDuration),
-      );
-      return;
-    }
-
     // Steady state: if both start & end provided but not ramp, use average as per Intervals.icu convention.
     num? avg;
     if (start != null && end != null) {
       avg = (start + end) / 2.0;
     }
-    final steadyVal = avg ?? value ?? start ?? end ?? 0;
-    
+    final steadyVal = avg ?? value!;
+
     final steadyFraction = scale(steadyVal);
     final steadyText = _buildTextEventMessage(
       baseText: text,
