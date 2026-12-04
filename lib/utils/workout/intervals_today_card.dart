@@ -30,6 +30,7 @@ class _IntervalsTodayCardState extends State<IntervalsTodayCard>
     with WidgetsBindingObserver {
   static const _accent = Color(0xff8abaff);
   WorkoutLobbyChoice? _choice;
+  String? _importFailure;
   bool _connected = false, _loading = false, _failed = false;
   bool _foreground = true;
   int _revision = 0;
@@ -72,6 +73,7 @@ class _IntervalsTodayCardState extends State<IntervalsTodayCard>
       _choice = null;
       _loading = true;
       _failed = false;
+      _importFailure = null;
     });
     try {
       final connected = await widget.isConnected();
@@ -83,8 +85,7 @@ class _IntervalsTodayCardState extends State<IntervalsTodayCard>
       );
       if (!mounted || revision != _revision) return;
       if (event != null) {
-        final content = IntervalsWorkoutConverter.convertEventToZwo(event);
-        if (content == null) throw const FormatException('No workout data');
+        final content = IntervalsWorkoutConverter.importEventToZwo(event);
         final choice = WorkoutLobbyChoice(
           content: content,
           source: 'TODAY · INTERVALS.ICU',
@@ -92,6 +93,13 @@ class _IntervalsTodayCardState extends State<IntervalsTodayCard>
         if (choice.workout.segments.isEmpty)
           throw const FormatException('Empty workout');
         setState(() => _choice = choice);
+      }
+    } on FormatException catch (error) {
+      if (mounted && revision == _revision) {
+        setState(() {
+          _failed = true;
+          _importFailure = error.message;
+        });
       }
     } catch (_) {
       if (mounted && revision == _revision) setState(() => _failed = true);
@@ -197,6 +205,10 @@ class _IntervalsTodayCardState extends State<IntervalsTodayCard>
                     : 'No planned ride available for today.',
                 style: const TextStyle(color: Color(0xffc3cde0)),
               ),
+              if (_importFailure != null) ...[
+                const SizedBox(height: 8),
+                Text(_importFailure!),
+              ],
               const SizedBox(height: 4),
               const Text(
                 'You can still choose a workout below.',

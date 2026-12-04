@@ -281,9 +281,10 @@ class IntervalsService {
       final base = '$_baseUrl/athlete/$athlete/events';
       final headers = {'Authorization': 'Bearer $token', 'Accept': 'application/json'};
       var readCalendar = false;
+      // Resolved zone targets include watts and the FTP used to calculate them.
       for (final url in [
-        Uri.parse(base).replace(queryParameters: {'oldest': today, 'newest': today, 'category': 'WORKOUT'}),
-        Uri.parse('$base/${today.replaceAll('-', '')}'),
+        Uri.parse(base).replace(queryParameters: {'oldest': today, 'newest': today, 'category': 'WORKOUT', 'resolve': 'true'}),
+        Uri.parse('$base/${today.replaceAll('-', '')}').replace(queryParameters: {'resolve': 'true'}),
       ]) {
         final response = await http.get(url, headers: headers);
         if (response.statusCode == 401 || response.statusCode == 403) {

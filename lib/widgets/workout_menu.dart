@@ -269,17 +269,7 @@ class WorkoutMenu extends StatelessWidget {
 
       final todaysWorkoutMap = Map<String, dynamic>.from(todaysWorkout);
 
-      final workoutContent = _convertIntervalsWorkoutToZwo(todaysWorkoutMap);
-
-      if (workoutContent == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Today\'s workout does not contain structured data'),
-            backgroundColor: Colors.orange,
-          ),
-        );
-        return;
-      }
+      final workoutContent = IntervalsWorkoutConverter.importEventToZwo(todaysWorkoutMap);
 
       final shouldReplace = await _confirmWorkoutReplacement(context);
       if (!shouldReplace) {
@@ -463,14 +453,7 @@ class WorkoutMenu extends StatelessWidget {
       ).then((selectedWorkout) async {
         if (selectedWorkout == null || !current()) return;
 
-        final zwoContent = _convertIntervalsWorkoutToZwo(Map<String, dynamic>.from(selectedWorkout));
-
-        if (zwoContent == null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Selected item has no workout data'), backgroundColor: Colors.red),
-          );
-          return;
-        }
+        final zwoContent = IntervalsWorkoutConverter.importEventToZwo(Map<String, dynamic>.from(selectedWorkout));
 
         final shouldReplace = await _confirmWorkoutReplacement(context);
         if (!shouldReplace) {
