@@ -274,7 +274,7 @@ class WorkoutMenu extends StatelessWidget {
       if (workoutContent == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Today\'s workout does not contain structured data'),
+            content: Text('Unable to import today\'s workout: data or power targets are missing or unresolved.'),
             backgroundColor: Colors.orange,
           ),
         );
@@ -467,7 +467,7 @@ class WorkoutMenu extends StatelessWidget {
 
         if (zwoContent == null) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Selected item has no workout data'), backgroundColor: Colors.red),
+            const SnackBar(content: Text('Unable to import this workout: data or power targets are missing or unresolved.'), backgroundColor: Colors.red),
           );
           return;
         }

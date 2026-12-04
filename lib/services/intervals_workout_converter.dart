@@ -137,50 +137,65 @@ class IntervalsWorkoutConverter {
     end ??= _toNum(step['power_high']);
     value ??= _toNum(step['power']);
 
-    bool convertedToAbsolute = false;
-
-    // Handle "power_zone" units by using the calculated absolute watts from "_power"
-    // and converting to %FTP for ZWO.
-    // Check case-insensitive and handle variations
-    final isPowerZone = units != null && (
-      units.toLowerCase() == 'power_zone' || 
-      units.toLowerCase().replaceAll('_', '') == 'powerzone'
-    );
-
+    // Zone identifiers (including custom zone strings) are not FTP fractions.
+    // Only Intervals can resolve them using the athlete's zone definitions.
+    final normalizedUnits = units?.trim().toLowerCase();
+    final isPowerZone = normalizedUnits?.replaceAll('_', '') == 'powerzone';
+    final needsFtp = isPowerZone || normalizedUnits == 'w';
+    if (needsFtp && (ftp == null || !ftp.isFinite || ftp <= 0)) {
+      throw const FormatException('Power targets require a valid workout FTP.');
+    }
     if (isPowerZone) {
-      // If we have FTP, try to use high-precision absolute watts from _power
-      if (ftp != null && ftp > 0) {
-        final calculatedPower = step['_power'];
-        if (calculatedPower is Map) {
-          final wStart = _toNum(calculatedPower['start'] ?? calculatedPower['low']);
-          final wEnd = _toNum(calculatedPower['end'] ?? calculatedPower['high']);
-          final wValue = _toNum(calculatedPower['value'] ?? calculatedPower['target']);
-
-          // Only override if we have valid watts
-          if (wStart != null) start = wStart / ftp;
-          if (wEnd != null) end = wEnd / ftp;
-          if (wValue != null) value = wValue / ftp;
-          
-          if (wStart != null || wEnd != null || wValue != null) {
-            convertedToAbsolute = true;
+      final resolved = step['_power'];
+      if (resolved is! Map) {
+        throw const FormatException(
+          'Intervals power zones are unresolved. Refresh the workout.',
+        );
+      }
+      // Replace the whole target atomically: never mix watts and zone indexes
+      // when just one of the resolved endpoints is missing or malformed.
+      start = _toNum(resolved['start'] ?? resolved['low']);
+      end = _toNum(resolved['end'] ?? resolved['high']);
+      value = _toNum(resolved['value'] ?? resolved['target']);
+      for (final key in ['start', 'low', 'end', 'high', 'value', 'target']) {
+        if (resolved[key] != null) {
+          final watts = _toNum(resolved[key]);
+          if (watts == null || !watts.isFinite || watts < 0) {
+            throw const FormatException('Intervals resolved power is invalid.');
           }
-        } else {
-           print('IntervalsConverter: "power_zone" used but "_power" field missing or invalid.');
         }
-      } else {
-         print('IntervalsConverter: "power_zone" used but FTP not found ($ftp). Cannot convert absolute watts.');
+      }
+      if (step['ramp'] != true &&
+          !((start != null && end != null) || value != null)) {
+        throw const FormatException(
+          'Intervals resolved steady power is incomplete.',
+        );
       }
     }
-
-    if (value == null && start != null && end == null) value = start; // treat single value as steady
+    if (step['ramp'] == true && (start == null || end == null)) {
+      throw const FormatException('Intervals ramp endpoints are incomplete.');
+    }
+    for (final target in [start, end, value]) {
+      if (target != null && (!target.isFinite || target < 0)) {
+        throw const FormatException('Intervals power target is invalid.');
+      }
+    }
+    if (value == null && start != null && end == null) value = start;
 
     double scale(num v) {
-      // If we already converted to absolute fraction, don't scale again OR if units is %ftp
-      if (convertedToAbsolute || units == null || units == '%ftp' || units.toLowerCase().contains('%ftp')) {
-        if (!convertedToAbsolute) return v / 100.0; // convert %ftp to fraction
-        return v.toDouble();
+      if (needsFtp) {
+        final fraction = v / ftp!;
+        if (!fraction.isFinite) {
+          throw const FormatException('Intervals power fraction is invalid.');
+        }
+        return fraction;
       }
-      return v.toDouble();
+      // Intervals documents percentages as 50 for 50%, including legacy
+      // unitless fields. ZWO stores fractions. Do not clamp sprint targets.
+      if (normalizedUnits == null || normalizedUnits == '%ftp') {
+        return v / 100.0;
+      }
+      throw FormatException('Unsupported Intervals power units: $units');
     }
 
     final cadence = _extractCadence(step['cadence']);
@@ -236,34 +251,20 @@ class IntervalsWorkoutConverter {
     }
     final steadyVal = avg ?? value ?? start ?? end ?? 0;
     
-    // Check if we should use Zone attribute instead of Power
-    final usesZoneAttribute = isPowerZone && !convertedToAbsolute;
-    final steadyFraction = !usesZoneAttribute ? scale(steadyVal) : null;
-    final zoneTarget = usesZoneAttribute ? steadyVal.toInt() : null;
+    final steadyFraction = scale(steadyVal);
     final steadyText = _buildTextEventMessage(
       baseText: text,
       durationSeconds: duration,
       steadyFraction: steadyFraction,
-      zoneTarget: zoneTarget,
       cadenceRpm: cadence,
     );
 
-    if (usesZoneAttribute) {
-      // Fallback to Zone attribute since we couldn't calculate absolute power
-      _writeSegmentElement(
-        buffer,
-        'SteadyState',
-        ' Duration="$duration" Zone="${steadyVal.toInt()}"${cadence != null ? ' Cadence="${cadence.toInt()}"' : ''}',
-        _buildTextEventXml(steadyText, textOffset, textDuration),
-      );
-    } else {
-      _writeSegmentElement(
-        buffer,
-        'SteadyState',
-        ' Duration="$duration" Power="${steadyFraction ?? 0}"${cadence != null ? ' Cadence="${cadence.toInt()}"' : ''}',
-        _buildTextEventXml(steadyText, textOffset, textDuration),
-      );
-    }
+    _writeSegmentElement(
+      buffer,
+      'SteadyState',
+      ' Duration="$duration" Power="$steadyFraction"${cadence != null ? ' Cadence="${cadence.toInt()}"' : ''}',
+      _buildTextEventXml(steadyText, textOffset, textDuration),
+    );
   }
 
   static void _writeSegmentElement(StringBuffer buffer, String tagName, String attributes, String? textEventXml) {
@@ -345,7 +346,6 @@ class IntervalsWorkoutConverter {
     double? rampLowFraction,
     double? rampHighFraction,
     double? steadyFraction,
-    int? zoneTarget,
     double? cadenceRpm,
   }) {
     final List<String> summaryParts = [];
@@ -358,8 +358,6 @@ class IntervalsWorkoutConverter {
       summaryParts.add('ramp ${_formatPercent(rampLowFraction)}-${_formatPercent(rampHighFraction)}% ftp');
     } else if (isFreeRide) {
       summaryParts.add('free ride');
-    } else if (zoneTarget != null) {
-      summaryParts.add('Zone $zoneTarget');
     } else if (steadyFraction != null) {
       summaryParts.add('${_formatPercent(steadyFraction)}% ftp');
     }
