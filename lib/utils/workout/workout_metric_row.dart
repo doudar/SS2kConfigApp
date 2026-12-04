@@ -1,128 +1,408 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'dart:math';
-import 'package:reorderables/reorderables.dart' show ReorderableWrap;
+import 'package:flutter/material.dart';
 import 'workout_visuals.dart';
 import 'workout_metric_preferences.dart';
 
 class WorkoutMetricRow extends StatefulWidget {
   final List<WorkoutMetric> metrics;
-
-  const WorkoutMetricRow({Key? key, required this.metrics}) : super(key: key);
+  const WorkoutMetricRow({super.key, required this.metrics});
 
   @override
   State<WorkoutMetricRow> createState() => _WorkoutMetricRowState();
 }
 
 class _WorkoutMetricRowState extends State<WorkoutMetricRow> {
-  List<WorkoutMetric> orderedMetrics = [];
+  WorkoutMetricSettings _settings = WorkoutMetricSettings(
+    order: WorkoutMetricPreferences.defaultMetricOrder,
+  );
+  bool _heartRateSeen = false;
+  bool _loaded = false;
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
-    orderedMetrics = List.from(widget.metrics);
-    _loadMetricOrder();
+    _rememberHeartRate();
+    _load();
   }
 
   @override
   void didUpdateWidget(WorkoutMetricRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!listEquals(widget.metrics, oldWidget.metrics)) {
-      _updateOrderedMetrics();
-    }
+    _rememberHeartRate();
   }
 
-  Future<void> _loadMetricOrder() async {
-    try {
-      final order = await WorkoutMetricPreferences.getMetricOrder();
-      if (mounted) {
-        setState(() {
-          orderedMetrics = _orderMetrics(widget.metrics, order);
-        });
-      }
-    } catch (e) {
-      print('Error loading metric order: $e');
-    }
+  void _rememberHeartRate() {
+    _heartRateSeen |= widget.metrics.any(
+      (m) => m.label == 'Heart Rate' && m.value != '\u2014' && m.value != '0',
+    );
   }
 
-  void _updateOrderedMetrics() {
-    final currentLabels = orderedMetrics.map((m) => m.label).toList();
-    setState(() {
-      orderedMetrics = _orderMetrics(widget.metrics, currentLabels);
-    });
+  Future<void> _load() async {
+    final settings = await WorkoutMetricPreferences.load();
+    if (mounted)
+      setState(() {
+        _settings = settings;
+        _loaded = true;
+      });
   }
 
-  List<WorkoutMetric> _orderMetrics(
-    List<WorkoutMetric> metrics,
-    List<String> order,
-  ) {
-    final metricMap = {for (var m in metrics) m.label: m};
-    final orderedList = <WorkoutMetric>[];
+  Set<String> get _visible =>
+      _settings.visible ??
+      {
+        ...WorkoutMetricPreferences.defaultMetricOrder.where(
+          (label) => label != 'Heart Rate' || _heartRateSeen,
+        ),
+      };
 
-    for (var label in order) {
-      if (metricMap.containsKey(label)) {
-        orderedList.add(metricMap[label]!);
-        metricMap.remove(label);
-      }
-    }
-
-    orderedList.addAll(metricMap.values);
-    return orderedList;
+  Future<void> _customize() async {
+    if (!_loaded) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => _CustomizeMetrics(
+        settings: _settings,
+        visible: _visible,
+        onChanged: (settings) {
+          if (mounted) setState(() => _settings = settings);
+        },
+        onReset: () {
+          if (!mounted)
+            return WorkoutMetricPreferences.defaultMetricOrder.toSet();
+          setState(
+            () => _settings = WorkoutMetricSettings(
+              order: WorkoutMetricPreferences.defaultMetricOrder,
+            ),
+          );
+          return _visible;
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (orderedMetrics.isEmpty) return const SizedBox.shrink();
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final short = MediaQuery.sizeOf(context).height < 500;
-        final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-        final minimumWidth = (short ? 86.0 : 104.0) * min(1.1, scale);
-        final count = orderedMetrics.length;
-        final capacity = max(1, (constraints.maxWidth / minimumWidth).floor());
-        final rows = short ? 1 : (count / capacity).ceil();
-        final columns = (count / rows).ceil();
-        final width = short
-            ? max(constraints.maxWidth, columns * minimumWidth)
-            : constraints.maxWidth;
-        const gap = 4.0;
-        final tileWidth = (width - (columns - 1) * gap) / columns;
-        final tileHeight = (short ? 54.0 : 68.0) * min(1.6, scale);
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SizedBox(
-            width: width,
-            child: ReorderableWrap(
-              spacing: gap,
-              runSpacing: gap,
-              alignment: WrapAlignment.center,
-              onReorder: _handleReorder,
-              children: [
-                for (final metric in orderedMetrics)
-                  MetricBox(
-                    key: ValueKey(metric.label),
-                    metric: metric,
-                    width: tileWidth,
-                    height: tileHeight,
+    final byLabel = {for (final metric in widget.metrics) metric.label: metric};
+    final metrics = [
+      for (final label in _settings.order)
+        if (_visible.contains(label) && byLabel.containsKey(label))
+          byLabel[label]!,
+    ];
+    return InkWell(
+      onTap: _loaded ? _customize : null,
+      borderRadius: BorderRadius.circular(12),
+      child: Row(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final short = MediaQuery.sizeOf(context).height < 500;
+                final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+                final measure = TextPainter(
+                  text: TextSpan(
+                    text: '32767',
+                    style: DefaultTextStyle.of(
+                      context,
+                    ).style.copyWith(fontSize: 28, fontWeight: FontWeight.w800),
                   ),
-              ],
+                  textDirection: TextDirection.ltr,
+                  textScaler: MediaQuery.textScalerOf(context),
+                )..layout();
+                final minWidth = max(
+                  100.0 * max(1.0, scale),
+                  measure.width + 20,
+                );
+                measure.dispose();
+                final columns = max(
+                  1,
+                  (constraints.maxWidth / minWidth).floor(),
+                );
+                final rows = short
+                    ? 1
+                    : max(1, min(2, (metrics.length / columns).ceil()));
+                final count = max(1, (metrics.length / rows).ceil());
+                final width = max(constraints.maxWidth, count * minWidth);
+                return Scrollbar(
+                  controller: _scrollController,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _scrollController,
+                    scrollDirection: Axis.horizontal,
+                    child: SizedBox(
+                      width: width,
+                      child: Wrap(
+                        children: [
+                          for (var i = 0; i < metrics.length; i++)
+                            ClassicMetricValue(
+                              key: ValueKey(metrics[i].label),
+                              metric: metrics[i],
+                              width: width / count,
+                              height: (short ? 66.0 : 76.0) * max(1.0, scale),
+                              divider: i % count != 0,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
-        );
-      },
+          IconButton(
+            tooltip: 'Customize metrics',
+            onPressed: _loaded ? _customize : null,
+            icon: const Icon(Icons.tune, color: WorkoutVisuals.muted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The Classic live bar shares one surface; summary cards stay unchanged.
+class ClassicMetricValue extends StatelessWidget {
+  const ClassicMetricValue({
+    super.key,
+    required this.metric,
+    required this.width,
+    required this.height,
+    this.divider = false,
+  });
+  final WorkoutMetric metric;
+  final double width;
+  final double height;
+  final bool divider;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = metric.label == 'Power' || metric.label == 'Target';
+    final clock = {
+      'Elapsed Time',
+      'Next Block',
+      'Remaining Time',
+    }.contains(metric.label);
+    return Semantics(
+      label: '${metric.label}: ${metric.value} ${metric.unit ?? ''}',
+      excludeSemantics: true,
+      child: Container(
+        width: width,
+        height: height,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        foregroundDecoration: BoxDecoration(
+          border: divider
+              ? const Border(left: BorderSide(color: Colors.white10))
+              : null,
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              metric.label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 10, color: WorkoutVisuals.muted),
+            ),
+            const SizedBox(height: 4),
+            Expanded(
+              child: Center(
+                child: Text(
+                  metric.value,
+                  key: ValueKey('metric-value-${metric.label}'),
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: primary ? 28 : (clock ? 16 : 22),
+                    height: 1,
+                    fontWeight: primary ? FontWeight.w800 : FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: metric.label == 'Power'
+                        ? WorkoutVisuals.power
+                        : metric.label == 'Target'
+                        ? WorkoutVisuals.gold
+                        : clock
+                        ? WorkoutVisuals.muted
+                        : Colors.white,
+                  ),
+                ),
+              ),
+            ),
+            Text(
+              metric.unit ?? '',
+              style: const TextStyle(
+                fontSize: 9,
+                height: 1.2,
+                color: WorkoutVisuals.muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomizeMetrics extends StatefulWidget {
+  const _CustomizeMetrics({
+    required this.settings,
+    required this.visible,
+    required this.onChanged,
+    required this.onReset,
+  });
+  final WorkoutMetricSettings settings;
+  final Set<String> visible;
+  final ValueChanged<WorkoutMetricSettings> onChanged;
+  final Set<String> Function() onReset;
+  @override
+  State<_CustomizeMetrics> createState() => _CustomizeMetricsState();
+}
+
+class _CustomizeMetricsState extends State<_CustomizeMetrics> {
+  late List<String> _order = List.of(widget.settings.order);
+  late Set<String> _visible = Set.of(widget.visible);
+  late bool _automaticVisibility = widget.settings.visible == null;
+  // Serialize writes so quick taps cannot persist an older state last.
+  Future<void> _pendingSave = Future.value();
+
+  void _save({bool visibilityChanged = false}) {
+    if (visibilityChanged) _automaticVisibility = false;
+    final settings = WorkoutMetricSettings(
+      order: _order,
+      visible: _automaticVisibility ? null : _visible,
+    );
+    widget.onChanged(settings);
+    _pendingSave = _pendingSave.then(
+      (_) => WorkoutMetricPreferences.save(settings),
     );
   }
 
-  void _handleReorder(int oldIndex, int newIndex) async {
-    setState(() {
-      // ReorderableWrap supplies the final slot, unlike ReorderableListView.
-      final item = orderedMetrics.removeAt(oldIndex);
-      orderedMetrics.insert(newIndex, item);
-    });
-
-    final newOrder = orderedMetrics.map((m) => m.label).toList();
-    await WorkoutMetricPreferences.saveMetricOrder(newOrder);
+  void _move(int from, int to) {
+    setState(() => _order.insert(to, _order.removeAt(from)));
+    _save();
   }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: MediaQuery.sizeOf(context).height * .85,
+    child: Column(
+      children: [
+        Expanded(
+          child: ReorderableListView.builder(
+            header: const Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                  child: Text(
+                    'Customize metrics',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'Choose what appears in the Classic bar. Recording and workout controls stay the same.',
+                  ),
+                ),
+              ],
+            ),
+            buildDefaultDragHandles: false,
+            itemCount: _order.length,
+            onReorderItem: _move,
+            itemBuilder: (context, index) {
+              final label = _order[index];
+              final selected = _visible.contains(label);
+              return Row(
+                key: ValueKey('customize-$label'),
+                children: [
+                  Checkbox(
+                    semanticLabel: 'Show $label',
+                    value: selected,
+                    onChanged: selected && _visible.length == 1
+                        ? null
+                        : (show) {
+                            setState(() {
+                              show!
+                                  ? _visible.add(label)
+                                  : _visible.remove(label);
+                            });
+                            _save(visibilityChanged: true);
+                          },
+                  ),
+                  Expanded(child: Text(label)),
+                  IconButton(
+                    tooltip: 'Move $label earlier',
+                    onPressed: index == 0
+                        ? null
+                        : () => _move(index, index - 1),
+                    icon: const Icon(Icons.arrow_upward, size: 20),
+                  ),
+                  IconButton(
+                    tooltip: 'Move $label later',
+                    onPressed: index == _order.length - 1
+                        ? null
+                        : () => _move(index, index + 1),
+                    icon: const Icon(Icons.arrow_downward, size: 20),
+                  ),
+                  ReorderableDragStartListener(
+                    index: index,
+                    child: const Tooltip(
+                      message: 'Drag to reorder',
+                      child: ColoredBox(
+                        color: Colors.transparent,
+                        child: SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Icon(Icons.drag_handle),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Wrap(
+              spacing: 16,
+              alignment: WrapAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _order = List.of(
+                        WorkoutMetricPreferences.defaultMetricOrder,
+                      );
+                      _visible = Set.of(widget.onReset());
+                      _automaticVisibility = true;
+                    });
+                    _pendingSave = _pendingSave.then(
+                      (_) => WorkoutMetricPreferences.reset(),
+                    );
+                  },
+                  child: const Text('Reset to default'),
+                ),
+                FilledButton(
+                  onPressed: () async {
+                    await _pendingSave;
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  child: const Text('Done'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class MetricBox extends StatelessWidget {

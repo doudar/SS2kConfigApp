@@ -39,8 +39,13 @@ class WorkoutMetrics extends StatelessWidget {
         unit: 'W',
       ),
       WorkoutMetric.cadence(rpm: deviceData.ftmsData.cadence),
-      if (deviceData.ftmsData.heartRate != 0)
-        WorkoutMetric.heartRate(bpm: deviceData.ftmsData.heartRate),
+      WorkoutMetric(
+        label: 'Heart Rate',
+        value: deviceData.ftmsData.heartRate > 0
+            ? deviceData.ftmsData.heartRate.toString()
+            : '\u2014',
+        unit: 'BPM',
+      ),
       WorkoutMetric.speed(mph: speedMph ?? 0.0),
       WorkoutMetric.distance(miles: (totalDistance ?? 0.0) / 1609.34),
       WorkoutMetric(
