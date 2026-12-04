@@ -6,14 +6,11 @@ import 'package:ss2kconfigapp/utils/workout/workout_metric_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  test(
-    'defaults retain the legacy order and automatic HR visibility',
-    () async {
-      final settings = await WorkoutMetricPreferences.load();
-      expect(settings.order, WorkoutMetricPreferences.defaultMetricOrder);
-      expect(settings.visible, isNull);
-    },
-  );
+  test('defaults retain the legacy order and include HR', () async {
+    final settings = await WorkoutMetricPreferences.load();
+    expect(settings.order, WorkoutMetricPreferences.defaultMetricOrder);
+    expect(settings.visible, isNull);
+  });
 
   test(
     'legacy order keeps hidden/missing slots and appends new metrics once',

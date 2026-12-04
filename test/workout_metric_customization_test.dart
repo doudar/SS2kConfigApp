@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_metric_preferences.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_metric_row.dart';
+import 'package:ss2kconfigapp/utils/workout/workout_visuals.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -69,6 +70,7 @@ void main() {
     await show(tester);
     await open(tester);
     await toggle(tester, 'Target');
+    await toggle(tester, 'Heart Rate');
     await tester.tap(find.byTooltip('Move Target earlier'));
     await tester.pumpAndSettle();
     await done(tester);
@@ -94,8 +96,10 @@ void main() {
     'explicitly selected missing HR retains its slot across reconnects',
     (tester) async {
       await show(tester);
-      expect(labels(tester), isNot(contains('Heart Rate')));
+      expect(labels(tester), contains('Heart Rate'));
       await open(tester);
+      expect(tester.widget<Checkbox>(check('Heart Rate')).value, isTrue);
+      await toggle(tester, 'Heart Rate');
       await toggle(tester, 'Heart Rate');
       await done(tester);
       final position = tester.getRect(find.byKey(const ValueKey('Heart Rate')));
@@ -123,11 +127,13 @@ void main() {
     },
   );
 
-  testWidgets('default HR stays in place after signal is first seen', (
+  testWidgets('default HR is visible without a signal and stays in place', (
     tester,
   ) async {
-    await show(tester, hr: '145');
+    await show(tester);
     final position = tester.getRect(find.byKey(const ValueKey('Heart Rate')));
+    await show(tester, hr: '145');
+    expect(tester.getRect(find.byKey(const ValueKey('Heart Rate'))), position);
     await show(tester);
     expect(tester.getRect(find.byKey(const ValueKey('Heart Rate'))), position);
   });
@@ -144,20 +150,10 @@ void main() {
       await tester.tap(find.text('Reset to default'));
       await tester.pumpAndSettle();
       await done(tester);
-      expect(
-        labels(tester),
-        WorkoutMetricPreferences.defaultMetricOrder.where(
-          (s) => s != 'Heart Rate',
-        ),
-      );
+      expect(labels(tester), WorkoutMetricPreferences.defaultMetricOrder);
       await tester.pumpWidget(const SizedBox.shrink());
       await show(tester);
-      expect(
-        labels(tester),
-        WorkoutMetricPreferences.defaultMetricOrder.where(
-          (s) => s != 'Heart Rate',
-        ),
-      );
+      expect(labels(tester), WorkoutMetricPreferences.defaultMetricOrder);
     },
   );
 
@@ -166,6 +162,7 @@ void main() {
   ) async {
     await show(tester);
     await open(tester);
+    await toggle(tester, 'Heart Rate');
     final power = find.byKey(const ValueKey('customize-Power'));
     final handle = find.descendant(
       of: power,
@@ -186,7 +183,7 @@ void main() {
       4,
     );
   });
-  testWidgets('reordering alone keeps automatic HR visibility until toggled', (
+  testWidgets('reordering alone keeps default HR visibility without a signal', (
     tester,
   ) async {
     await show(tester);
@@ -196,7 +193,39 @@ void main() {
     await done(tester);
     expect((await WorkoutMetricPreferences.load()).visible, isNull);
     expect(labels(tester).first, 'Power');
+    expect(labels(tester), contains('Heart Rate'));
     await show(tester, hr: '145');
     expect(labels(tester), contains('Heart Rate'));
+  });
+
+  testWidgets('legacy order defaults HR on and telemetry uses graph colors', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'workout_metric_order': ['Target', 'Power', 'Heart Rate', 'Cadence'],
+    });
+    await show(tester);
+    expect(labels(tester).take(4), [
+      'Target',
+      'Power',
+      'Heart Rate',
+      'Cadence',
+    ]);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('metric-value-Heart Rate')))
+          .data,
+      '\u2014',
+    );
+    for (final entry in {
+      'Power': WorkoutVisuals.power,
+      'Cadence': WorkoutVisuals.cadence,
+      'Heart Rate': WorkoutVisuals.heartRate,
+    }.entries) {
+      final value = tester.widget<Text>(
+        find.byKey(ValueKey('metric-value-${entry.key}')),
+      );
+      expect(value.style!.color, entry.value);
+    }
   });
 }

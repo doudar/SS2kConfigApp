@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Display preferences only. Hidden metrics retain their slot in [order].
 class WorkoutMetricSettings {
   final List<String> order;
-  // Null preserves the original automatic HR visibility until customized.
+  // Null uses the defaults, including HR; explicit selections survive upgrades.
   final Set<String>? visible;
 
   WorkoutMetricSettings({required Iterable<String> order, Set<String>? visible})

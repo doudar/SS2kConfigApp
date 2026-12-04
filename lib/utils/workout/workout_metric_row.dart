@@ -15,7 +15,6 @@ class _WorkoutMetricRowState extends State<WorkoutMetricRow> {
   WorkoutMetricSettings _settings = WorkoutMetricSettings(
     order: WorkoutMetricPreferences.defaultMetricOrder,
   );
-  bool _heartRateSeen = false;
   bool _loaded = false;
   final _scrollController = ScrollController();
 
@@ -28,20 +27,7 @@ class _WorkoutMetricRowState extends State<WorkoutMetricRow> {
   @override
   void initState() {
     super.initState();
-    _rememberHeartRate();
     _load();
-  }
-
-  @override
-  void didUpdateWidget(WorkoutMetricRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _rememberHeartRate();
-  }
-
-  void _rememberHeartRate() {
-    _heartRateSeen |= widget.metrics.any(
-      (m) => m.label == 'Heart Rate' && m.value != '\u2014' && m.value != '0',
-    );
   }
 
   Future<void> _load() async {
@@ -54,12 +40,7 @@ class _WorkoutMetricRowState extends State<WorkoutMetricRow> {
   }
 
   Set<String> get _visible =>
-      _settings.visible ??
-      {
-        ...WorkoutMetricPreferences.defaultMetricOrder.where(
-          (label) => label != 'Heart Rate' || _heartRateSeen,
-        ),
-      };
+      _settings.visible ?? WorkoutMetricPreferences.defaultMetricOrder.toSet();
 
   Future<void> _customize() async {
     if (!_loaded) return;
@@ -220,13 +201,13 @@ class ClassicMetricValue extends StatelessWidget {
                     height: 1,
                     fontWeight: primary ? FontWeight.w800 : FontWeight.w500,
                     fontFeatures: const [FontFeature.tabularFigures()],
-                    color: metric.label == 'Power'
-                        ? WorkoutVisuals.power
-                        : metric.label == 'Target'
-                        ? WorkoutVisuals.gold
-                        : clock
-                        ? WorkoutVisuals.muted
-                        : Colors.white,
+                    color: switch (metric.label) {
+                      'Power' => WorkoutVisuals.power,
+                      'Cadence' => WorkoutVisuals.cadence,
+                      'Heart Rate' => WorkoutVisuals.heartRate,
+                      'Target' => WorkoutVisuals.gold,
+                      _ => clock ? WorkoutVisuals.muted : Colors.white,
+                    },
                   ),
                 ),
               ),
@@ -264,15 +245,15 @@ class _CustomizeMetrics extends StatefulWidget {
 class _CustomizeMetricsState extends State<_CustomizeMetrics> {
   late List<String> _order = List.of(widget.settings.order);
   late Set<String> _visible = Set.of(widget.visible);
-  late bool _automaticVisibility = widget.settings.visible == null;
+  late bool _usesDefaultVisibility = widget.settings.visible == null;
   // Serialize writes so quick taps cannot persist an older state last.
   Future<void> _pendingSave = Future.value();
 
   void _save({bool visibilityChanged = false}) {
-    if (visibilityChanged) _automaticVisibility = false;
+    if (visibilityChanged) _usesDefaultVisibility = false;
     final settings = WorkoutMetricSettings(
       order: _order,
-      visible: _automaticVisibility ? null : _visible,
+      visible: _usesDefaultVisibility ? null : _visible,
     );
     widget.onChanged(settings);
     _pendingSave = _pendingSave.then(
@@ -381,7 +362,7 @@ class _CustomizeMetricsState extends State<_CustomizeMetrics> {
                         WorkoutMetricPreferences.defaultMetricOrder,
                       );
                       _visible = Set.of(widget.onReset());
-                      _automaticVisibility = true;
+                      _usesDefaultVisibility = true;
                     });
                     _pendingSave = _pendingSave.then(
                       (_) => WorkoutMetricPreferences.reset(),
