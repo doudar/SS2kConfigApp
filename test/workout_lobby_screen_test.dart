@@ -195,7 +195,13 @@ void main() {
       data.ftmsData.heartRate = 145;
       await tester.runAsync(() async {
         await tester.tap(find.text('START WORKOUT'));
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        for (
+          var attempt = 0;
+          attempt < 50 && !controller.isPlaying;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
       });
       expect(controller.isPlaying, isTrue);
       // File creation ran outside fake async; put the progress timer back on
@@ -204,6 +210,54 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(controller.isPlaying, isTrue);
       expect(find.byType(WorkoutLobby), findsNothing);
+      // Customize through the live Classic screen while the fake workout runs.
+      await tester.pump();
+      final targetBeforeCustomization = data.ftmsData.targetERG;
+      final pointsBeforeCustomization = controller.trackPoints.length;
+      await tester.tap(find.byTooltip('Customize metrics'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      for (final label in ['Power', 'Target', 'Heart Rate']) {
+        final checkbox = find.descendant(
+          of: find.byKey(ValueKey('customize-$label')),
+          matching: find.byType(Checkbox),
+        );
+        expect(
+          checkbox,
+          findsOneWidget,
+          reason: 'customization row for ' + label,
+        );
+        await tester.ensureVisible(checkbox);
+        await tester.tap(checkbox);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.tap(find.text('Done'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        tester
+            .widgetList<ClassicMetricValue>(find.byType(ClassicMetricValue))
+            .map((value) => value.metric.label),
+        isNot(contains('Power')),
+      );
+      expect(data.ftmsData.targetERG, targetBeforeCustomization);
+      expect(data.ftmsData.watts, 177);
+      expect(data.ftmsData.heartRate, 145);
+      expect(controller.isPlaying, isTrue);
+      await tester.pump(const Duration(seconds: 2));
+      expect(
+        controller.trackPoints.length,
+        greaterThan(pointsBeforeCustomization),
+      );
+      expect(controller.trackPoints.last.power, 177);
+      expect(controller.trackPoints.last.heartRate, 145);
+      expect(controller.getHrPointsUpToNow().last, 145);
+      await tester.tap(find.byTooltip('Customize metrics'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Reset to default'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Done'));
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('FTP 250').hitTestable(), findsOneWidget);
       await tester.tap(find.text('Ride menu'));
       await tester.pump(const Duration(milliseconds: 400));
@@ -354,7 +408,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       await tester.runAsync(() async {
         await tester.tap(find.text('RESUME').hitTestable());
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        for (
+          var attempt = 0;
+          attempt < 50 && !controller.isPlaying;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
       });
       controller.startProgress();
       tester.view.physicalSize = const Size(1200, 900);
@@ -436,7 +496,13 @@ void main() {
       }
       await tester.runAsync(() async {
         await tester.tap(find.text('RESUME'));
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        for (
+          var attempt = 0;
+          attempt < 50 && !controller.isPlaying;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
       });
       await tester.pump(const Duration(milliseconds: 100));
       expect(controller.isPlaying, isTrue);
@@ -468,7 +534,13 @@ void main() {
       await tester.pump();
       await tester.runAsync(() async {
         await tester.tap(find.text('START WORKOUT'));
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        for (
+          var attempt = 0;
+          attempt < 50 && !controller.isPlaying;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
       });
       controller.startProgress();
       await tester.pump(const Duration(seconds: 1));

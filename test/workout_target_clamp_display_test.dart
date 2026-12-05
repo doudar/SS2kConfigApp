@@ -61,13 +61,19 @@ void main() {
     // recomputes the target, so give it a real one.
     controller.skipToNextSegment();
     await Future<void>.delayed(const Duration(milliseconds: 250));
-    expect(deviceData.ftmsData.targetERG, 0x7fff,
-        reason: 'Power="200" at FTP 250 asks for 50000 W');
+    expect(
+      deviceData.ftmsData.targetERG,
+      0x7fff,
+      reason: 'Power="200" at FTP 250 asks for 50000 W',
+    );
 
     controller.skipToNextSegment();
     await Future<void>.delayed(const Duration(milliseconds: 250));
-    expect(deviceData.ftmsData.targetERG, 150,
-        reason: 'an in-range target must pass through untouched');
+    expect(
+      deviceData.ftmsData.targetERG,
+      150,
+      reason: 'an in-range target must pass through untouched',
+    );
 
     await controller.stopWorkout();
     expect(deviceData.ftmsData.targetERG, 0, reason: 'stop releases the hold');
@@ -99,7 +105,7 @@ void main() {
     }
 
     String targetTile() => tester
-        .widgetList<MetricBox>(find.byType(MetricBox))
+        .widgetList<ClassicMetricValue>(find.byType(ClassicMetricValue))
         .firstWhere((box) => box.metric.label == 'Target')
         .metric
         .value;

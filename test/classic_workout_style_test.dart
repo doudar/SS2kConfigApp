@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:reorderables/reorderables.dart';
+import 'package:ss2kconfigapp/utils/workout/workout_metric_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/utils/workout/classic_workout_preview.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_metric_row.dart';
@@ -51,7 +51,9 @@ void main() {
       await show(1000);
       await tester.pumpAndSettle();
       expect(tester.getRect(find.byKey(const ValueKey('Power'))), before);
-      for (final tile in tester.widgetList<MetricBox>(find.byType(MetricBox))) {
+      for (final tile in tester.widgetList<ClassicMetricValue>(
+        find.byType(ClassicMetricValue),
+      )) {
         final box = tester.getRect(find.byKey(ValueKey(tile.metric.label)));
         final number = tester.getRect(
           find.byKey(ValueKey('metric-value-${tile.metric.label}')),
@@ -59,21 +61,17 @@ void main() {
         expect(number.center.dx, closeTo(box.center.dx, .01));
         expect(box.width, closeTo(before.width, .01));
       }
-      final wrap = tester.widget<ReorderableWrap>(find.byType(ReorderableWrap));
-      final original = wrap.children
-          .map((e) => (e as MetricBox).metric.label)
-          .toList();
-      wrap.onReorder(0, 2);
+      await tester.tap(find.byTooltip('Customize metrics'));
       await tester.pumpAndSettle();
-      // Final destination index is supplied directly by ReorderableWrap.
-      final moved = [...original];
-      moved.insert(2, moved.removeAt(0));
-      expect(
-        (await SharedPreferences.getInstance()).getStringList(
-          'workout_metric_order',
-        ),
-        moved,
-      );
+      await tester.tap(find.byTooltip('Move Elapsed Time later'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect((await WorkoutMetricPreferences.load()).order.take(3), [
+        'Power',
+        'Elapsed Time',
+        'Target',
+      ]);
       expect(tester.takeException(), isNull);
     },
   );
@@ -91,6 +89,21 @@ void main() {
             await (FontLoader(family)..addFont(Future.value(bytes))).load();
           }
         });
+        await tester.runAsync(() async {
+          var folder = File(Platform.resolvedExecutable).parent;
+          while (!File(
+                '${folder.path}/material_fonts/materialicons-regular.otf',
+              ).existsSync() &&
+              folder.parent.path != folder.path) {
+            folder = folder.parent;
+          }
+          await (FontLoader('MaterialIcons')..addFont(
+                File(
+                  '${folder.path}/material_fonts/materialicons-regular.otf',
+                ).readAsBytes().then(ByteData.sublistView),
+              ))
+              .load();
+        });
         debugWorkoutPainterFontFamily = 'ClassicPreview';
         addTearDown(() => debugWorkoutPainterFontFamily = null);
       }
@@ -102,13 +115,24 @@ void main() {
         (const Size(360, 800), 1.0),
         (const Size(1200, 800), 1.0),
         (const Size(360, 800), 1.5),
+        (const Size(360, 800), 2.0),
+        (const Size(1920, 1080), 1.0),
         (const Size(800, 360), 1.0),
+        (const Size(800, 360), 1.5),
       ]) {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
         final captureKey = GlobalKey();
+        final sheetCaptureKey = GlobalKey();
         await tester.pumpWidget(
           MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQueryData(
+                size: size,
+                textScaler: TextScaler.linear(scale),
+              ),
+              child: RepaintBoundary(key: sheetCaptureKey, child: child!),
+            ),
             home: MediaQuery(
               data: MediaQueryData(
                 size: size,
@@ -190,6 +214,28 @@ void main() {
             image.dispose();
           });
         }
+        await tester.tap(find.byTooltip('Customize metrics'));
+        await tester.pumpAndSettle();
+        expect(find.text('Done').hitTestable(), findsOneWidget);
+        expect(find.text('Reset to default').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        if (capture && scale == 1) {
+          await tester.runAsync(() async {
+            final boundary =
+                sheetCaptureKey.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary;
+            final image = await boundary.toImage();
+            final bytes = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            await File(
+              'build/classic-customize-${size.width.toInt()}.png',
+            ).writeAsBytes(bytes!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await tester.tap(find.text('Done'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('275 W · 1:00').first);
         await tester.pumpAndSettle();
         expect(find.text('INTERVAL PLAN'), findsOneWidget);
