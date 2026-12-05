@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/rider_profiles.dart';
 import '../utils/workout/workout_connected_accounts.dart';
 import 'workout_dialog.dart';
+import '../utils/workout/adaptive_erg_setup.dart';
 
 const _avatars = [
   (Icons.directions_bike, 'Bicycle', Color(0xff70ddc0)),
@@ -84,6 +85,13 @@ class _PickerState extends State<_Picker> {
         ],
       ),
       actions: [
+        TextButton.icon(
+          onPressed: busy
+              ? null
+              : () => showAdaptiveErgSetup(context, widget.household.active.id),
+          icon: const Icon(Icons.monitor_heart_outlined),
+          label: const Text('Coach Setup'),
+        ),
         TextButton.icon(
           onPressed: busy
               ? null
