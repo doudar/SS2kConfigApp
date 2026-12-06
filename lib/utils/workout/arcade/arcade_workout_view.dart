@@ -41,7 +41,7 @@ class ArcadeWorkoutView extends StatefulWidget {
     this.onBrowseWorkouts,
     this.onWorkoutLoaded,
     this.onOpenMenu,
-    this.onOpenPip,
+    this.onOpenOverlay,
     this.householdRider,
     this.onSetupRider,
     this.hasDeviceHeader = false,
@@ -55,7 +55,7 @@ class ArcadeWorkoutView extends StatefulWidget {
   final VoidCallback? onBrowseWorkouts;
   final VoidCallback? onWorkoutLoaded;
   final Future<void> Function()? onOpenMenu;
-  final VoidCallback? onOpenPip;
+  final VoidCallback? onOpenOverlay;
   final RiderProfile? householdRider;
   final VoidCallback? onSetupRider;
   final bool hasDeviceHeader;
@@ -864,10 +864,10 @@ class _ArcadeWorkoutViewState extends State<ArcadeWorkoutView>
           icon: Icons.insights,
           onPressed: () => _openCoach(coach),
         ),
-      if (inGameNavigation && widget.onOpenPip != null)
-        WorkoutHeaderAction.pictureInPicture(
+      if (inGameNavigation && widget.onOpenOverlay != null)
+        WorkoutHeaderAction.floatingOverlay(
           stacked: narrow,
-          onPressed: widget.onOpenPip,
+          onPressed: widget.onOpenOverlay,
         ),
       if (inGameNavigation && widget.onOpenMenu != null)
         WorkoutHeaderAction(

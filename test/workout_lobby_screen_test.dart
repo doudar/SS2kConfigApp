@@ -53,7 +53,7 @@ void main() {
             '${folder.path}/material_fonts/roboto-regular.ttf',
           ).readAsBytes(),
         );
-        for (final family in ['Ahem', 'Roboto']) {
+        for (final family in ['Ahem', 'Roboto', 'monospace']) {
           await (FontLoader(family)..addFont(Future.value(bytes))).load();
         }
         await (FontLoader('MaterialIcons')..addFont(
@@ -72,18 +72,24 @@ void main() {
         'workout_sound_effects_enabled': false,
       });
       final messenger = tester.binding.defaultBinaryMessenger;
-      const pipChannel = MethodChannel('com.smartspin2k.app/workout_pip');
-      var allowPip = false;
-      messenger.setMockMethodCallHandler(pipChannel, (call) async {
+      const overlayChannel = MethodChannel(
+        'com.smartspin2k.app/workout_overlay',
+      );
+      var grantPermission = false;
+      var allowOverlay = false;
+      messenger.setMockMethodCallHandler(overlayChannel, (call) async {
         return call.method == 'isSupported' ||
-            (call.method == 'enter' && allowPip);
+            (call.method == 'requestPermission' && grantPermission) ||
+            (call.method == 'enter' && allowOverlay);
       });
-      addTearDown(() => messenger.setMockMethodCallHandler(pipChannel, null));
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(overlayChannel, null),
+      );
       Future<void> expandOverlay() async {
         tester.view.physicalSize = const Size(1200, 900);
         await messenger.handlePlatformMessage(
-          pipChannel.name,
-          pipChannel.codec.encodeMethodCall(
+          overlayChannel.name,
+          overlayChannel.codec.encodeMethodCall(
             const MethodCall('modeChanged', false),
           ),
           null,
@@ -184,7 +190,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.isPlaying, isFalse);
       expect(find.text('RESUME').hitTestable(), findsNothing);
-      expect(find.byTooltip('Picture in picture'), findsNothing);
+      expect(find.byTooltip('Float workout over other apps'), findsNothing);
       // The compact in-ride FTP action reflects edits made in the lobby.
       await controller.updateFTP(250);
       await tester.pump();
@@ -266,16 +272,46 @@ void main() {
       await tester.ensureVisible(find.text('Back to ride'));
       await tester.tap(find.text('Back to ride'));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.byTooltip('Picture in picture'));
+      await tester.tap(find.byTooltip('Float workout over other apps'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        find.textContaining('Allow SmartSpin2k to display over other apps'),
+        findsOneWidget,
+      );
+      expect(controller.isPlaying, isTrue);
+      grantPermission = true;
+      await tester.tap(find.byTooltip('Float workout over other apps'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.textContaining('Could not open the overlay'), findsOneWidget);
       expect(controller.isPlaying, isTrue);
-      allowPip = true;
-      await tester.tap(find.byTooltip('Picture in picture'));
+      allowOverlay = true;
+      await tester.tap(find.byTooltip('Float workout over other apps'));
       await tester.pump();
       tester.view.physicalSize = const Size(192, 96);
       await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(() async {
+        final boundary =
+            captureKey.currentContext!.findRenderObject()
+                as RenderRepaintBoundary;
+        final image = await boundary.toImage(pixelRatio: 2);
+        try {
+          final pixels = (await image.toByteData())!;
+          int alphaAt(int x, int y) =>
+              pixels.getUint8((y * image.width + x) * 4 + 3);
+          expect(alphaAt(0, 0), 0);
+          expect(alphaAt(image.width ~/ 2, 2), 64);
+          if (const bool.fromEnvironment('CLASSIC_STYLE_SCREENSHOTS')) {
+            final png = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              'build/workout-overlay.png',
+            ).writeAsBytes(png!.buffer.asUint8List());
+          }
+        } finally {
+          image.dispose();
+        }
+      });
       expect(find.text('177 W'), findsOneWidget);
       expect(find.text('175 W'), findsOneWidget);
       expect(find.text('Cadence'), findsOneWidget);
@@ -371,7 +407,7 @@ void main() {
       );
       expect(find.text('Ride menu').hitTestable(), findsOneWidget);
       expect(
-        find.byTooltip('Picture in picture').hitTestable(),
+        find.byTooltip('Float workout over other apps').hitTestable(),
         findsOneWidget,
       );
       expect(find.text('Classic mode').hitTestable(), findsOneWidget);
@@ -436,7 +472,7 @@ void main() {
       expect(controller.workoutProgressSeconds, beforePause);
       expect(find.text('WORKOUT SUMMARY'), findsOneWidget);
       expect(find.text('PAUSED'), findsOneWidget);
-      expect(find.byTooltip('Picture in picture'), findsNothing);
+      expect(find.byTooltip('Float workout over other apps'), findsNothing);
       final summaryMetrics = tester.widgetList<MetricBox>(
         find.byType(MetricBox),
       );
@@ -508,7 +544,7 @@ void main() {
       expect(controller.isPlaying, isTrue);
       expect(controller.workoutProgressSeconds, greaterThanOrEqualTo(progress));
       expect(find.byType(WorkoutLobby), findsNothing);
-      await tester.tap(find.byTooltip('Picture in picture'));
+      await tester.tap(find.byTooltip('Float workout over other apps'));
       await tester.pump();
       tester.view.physicalSize = const Size(192, 96);
       await tester.pump(const Duration(milliseconds: 400));
@@ -550,7 +586,9 @@ void main() {
           await tester.tap(find.text('Arcade mode'));
           await tester.pump(const Duration(milliseconds: 600));
         }
-        await tester.tap(find.byTooltip('Picture in picture').hitTestable());
+        await tester.tap(
+          find.byTooltip('Float workout over other apps').hitTestable(),
+        );
         await tester.pump();
         tester.view.physicalSize = const Size(192, 96);
         await tester.pump(const Duration(milliseconds: 400));
@@ -573,7 +611,7 @@ void main() {
       await tester.tap(find.text('PAUSE').hitTestable());
       await tester.pump(const Duration(milliseconds: 600));
       expect(controller.isPlaying, isFalse);
-      expect(find.byTooltip('Picture in picture'), findsNothing);
+      expect(find.byTooltip('Float workout over other apps'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 20));
       expect(tester.takeException(), isNull);

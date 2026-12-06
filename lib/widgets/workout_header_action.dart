@@ -12,13 +12,13 @@ class WorkoutHeaderAction extends StatelessWidget {
     this.stacked = false,
   });
 
-  const WorkoutHeaderAction.pictureInPicture({
+  const WorkoutHeaderAction.floatingOverlay({
     super.key,
     required this.onPressed,
     this.stacked = false,
-  }) : label = 'PiP',
-       tooltip = 'Picture in picture',
-       icon = Icons.picture_in_picture_alt,
+  }) : label = 'Overlay',
+       tooltip = 'Float workout over other apps',
+       icon = Icons.filter_none,
        badge = null;
 
   final String label;

@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../utils/workout/workout_painter.dart';
-import '../utils/workout/workout_pip_view.dart';
+import '../utils/workout/workout_overlay_view.dart';
 import '../utils/workout/workout_metrics.dart';
 import '../utils/workout/classic_workout_preview.dart';
 import '../utils/workout/workout_visuals.dart';
@@ -99,13 +99,16 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   bool get _arcadeFullscreen => _arcadeMode && _ridePlaying;
-  bool get _canOpenPip => _pipSupported && _ridePlaying;
+  bool get _canOpenOverlay => _overlaySupported && _ridePlaying;
   bool _arcadePreferencesLoaded = false;
   bool _completionPending = false;
-  static const _pipChannel = MethodChannel('com.smartspin2k.app/workout_pip');
-  bool _pipSupported = false;
-  MediaQueryData? _mediaBeforePip;
-  bool _finishedInPip = false;
+  static const _overlayChannel = MethodChannel(
+    'com.smartspin2k.app/workout_overlay',
+  );
+  bool _overlaySupported = false;
+  bool _openingOverlay = false;
+  MediaQueryData? _mediaBeforeOverlay;
+  bool _finishedInOverlay = false;
   bool _startingWorkout = false;
   ArcadeSession _arcadeSession = ArcadeSession();
   late AnimationController _metricsAndSummaryFadeController;
@@ -160,8 +163,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     _workoutController = WorkoutController(deviceData, widget.device);
     _ridePlaying = _workoutController.isPlaying;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      _pipChannel.setMethodCallHandler(_handlePipChange);
-      unawaited(_checkPipSupport());
+      _overlayChannel.setMethodCallHandler(_handleOverlayChange);
+      unawaited(_checkOverlaySupport());
     }
     _initTTSSettings();
     _initializeAnimationControllers();
@@ -242,8 +245,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           if (_workoutController.progressPosition >= 1.0 &&
               !_workoutController.isUnlimitedFreeRide) {
             _workoutController.progressPosition = 0;
-            if (_mediaBeforePip != null) {
-              setState(() => _finishedInPip = true);
+            if (_mediaBeforeOverlay != null) {
+              setState(() => _finishedInOverlay = true);
             } else {
               unawaited(_showFinishAndExport(celebrate: _arcadeMode));
             }
@@ -275,47 +278,72 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     setState(() => _arcadePreferencesLoaded = true);
   }
 
-  Future<void> _checkPipSupport() async {
+  Future<void> _checkOverlaySupport() async {
     try {
-      final supported = await _pipChannel.invokeMethod<bool>('isSupported');
-      if (mounted && supported == true) setState(() => _pipSupported = true);
+      final supported = await _overlayChannel.invokeMethod<bool>('isSupported');
+      if (mounted && supported == true)
+        setState(() => _overlaySupported = true);
     } on MissingPluginException {
       // Hosts without the Android activity cannot offer the overlay.
     }
   }
 
-  Future<void> _handlePipChange(MethodCall call) async {
-    if (call.method == 'modeChanged' && call.arguments == false) _leavePip();
+  Future<void> _handleOverlayChange(MethodCall call) async {
+    if (call.method == 'modeChanged' && call.arguments == false)
+      _leaveOverlay();
   }
 
-  void _leavePip() {
-    if (!mounted || _mediaBeforePip == null) return;
-    final showFinish = _finishedInPip;
+  void _leaveOverlay() {
+    if (!mounted || _mediaBeforeOverlay == null) return;
+    final showFinish = _finishedInOverlay;
     setState(() {
-      _mediaBeforePip = null;
-      _finishedInPip = false;
+      _mediaBeforeOverlay = null;
+      _finishedInOverlay = false;
     });
     if (showFinish) unawaited(_showFinishAndExport(celebrate: _arcadeMode));
   }
 
-  Future<void> _openPip() async {
-    if (!mounted || !_canOpenPip || _mediaBeforePip != null) return;
+  Future<void> _openOverlay() async {
+    if (!mounted ||
+        !_canOpenOverlay ||
+        _openingOverlay ||
+        _mediaBeforeOverlay != null)
+      return;
     ScaffoldMessenger.of(context).removeCurrentSnackBar();
-    setState(() => _mediaBeforePip = MediaQuery.of(context));
-    // Draw the compact view before Android starts shrinking the activity.
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
+    _openingOverlay = true;
     try {
-      if (await _pipChannel.invokeMethod<bool>('enter') == true) return;
+      final granted = await _overlayChannel.invokeMethod<bool>(
+        'requestPermission',
+      );
+      if (!mounted ||
+          !_canOpenOverlay ||
+          ModalRoute.of(context)?.isCurrent != true)
+        return;
+      if (granted != true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Allow SmartSpin2k to display over other apps to float your workout.',
+            ),
+          ),
+        );
+        return;
+      }
+      setState(() => _mediaBeforeOverlay = MediaQuery.of(context));
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      if (await _overlayChannel.invokeMethod<bool>('enter') == true) return;
     } on PlatformException {
-      // Android can deny entry even on a device that advertises PiP.
+      // Some Android builds restrict floating windows or their settings screen.
+    } finally {
+      _openingOverlay = false;
     }
     if (!mounted) return;
-    _leavePip();
+    _leaveOverlay();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
-          'Could not open the overlay. Check picture-in-picture access for SmartSpin2k in Android settings.',
+          'Could not open the overlay. Check Display over other apps for SmartSpin2k in Android settings.',
         ),
       ),
     );
@@ -440,7 +468,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   void _updateScrollPosition() {
-    if (!mounted || _arcadeMode || _mediaBeforePip != null) return;
+    if (!mounted || _arcadeMode || _mediaBeforeOverlay != null) return;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _isDisposing || _arcadeMode) return;
@@ -472,7 +500,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   void dispose() {
     _isDisposing = true;
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      _pipChannel.setMethodCallHandler(null);
+      _overlayChannel.setMethodCallHandler(null);
+      if (_mediaBeforeOverlay != null)
+        unawaited(_overlayChannel.invokeMethod<void>('close'));
     }
     _workoutController.removeListener(_workoutControllerListener);
 
@@ -567,9 +597,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    final media = _mediaBeforePip;
+    final media = _mediaBeforeOverlay;
     // Keep the device header (reconnection) and text events (voice coach)
-    // mounted at ride size while Android resizes the activity.
+    // mounted at ride size while the engine renders in the floating window.
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -592,9 +622,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           ),
         ),
         if (media != null)
-          WorkoutPipView(
+          WorkoutOverlayView(
             controller: _workoutController,
-            finished: _finishedInPip,
+            finished: _finishedInOverlay,
           ),
       ],
     );
@@ -620,7 +650,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               onBrowseWorkouts: () =>
                   _workoutMenu().showWorkoutLibrary(context),
               onWorkoutLoaded: _onWorkoutLoaded,
-              onOpenPip: _canOpenPip ? _openPip : null,
+              onOpenOverlay: _canOpenOverlay ? _openOverlay : null,
               onOpenMenu: () => _workoutMenu().show(context),
             )
           : null,
@@ -681,9 +711,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                 : 'Arcade workout mode (beta)',
             onPressed: () => _setArcadeMode(!_arcadeMode),
           ),
-          if (!_arcadeMode && _canOpenPip)
-            WorkoutHeaderAction.pictureInPicture(
-              onPressed: _openPip,
+          if (!_arcadeMode && _canOpenOverlay)
+            WorkoutHeaderAction.floatingOverlay(
+              onPressed: _openOverlay,
               stacked: compact,
             ),
           WorkoutHeaderAction(
@@ -695,7 +725,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
           ),
         ],
       ),
-      body: _mediaBeforePip != null || _arcadeMode
+      body: _mediaBeforeOverlay != null || _arcadeMode
           ? const SizedBox.shrink()
           : AnimatedBuilder(
               animation: _workoutController,

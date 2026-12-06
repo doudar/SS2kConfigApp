@@ -205,9 +205,12 @@ jobs:
 
   build-macos:
     needs: prepare
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check iOS toolchain
+        run: /bin/sh ios/ci_scripts/check_ios_toolchain.sh
 
       - name: Configure Apple signing team
         env:

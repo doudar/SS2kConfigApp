@@ -213,10 +213,12 @@ and workout export as Classic.
   or stopping shrinks it back to reveal the header; Classic always keeps it.
   The header stays mounted to preserve connection monitoring, and expansion
   preserves the active Arcade state. Reduced motion switches layouts directly.
-  The workout header has a mode switch and ride menu. On supported Android
-  devices, tap **PiP** during a structured workout or Free Ride to open
-  picture-in-picture. Free Ride shows elapsed time, power, cadence, and heart
-  rate when available.
+  The workout header has a mode switch and ride menu. On Android, tap
+  **Overlay** during a ride to float the compact workout over other apps. On
+  first use, allow SmartSpin2k to display over other apps and return to the ride.
+  Drag the transparent overlay to move it, or tap it to reopen the full workout.
+  Structured workouts include the target, interval countdown, and upcoming
+  profile. Free Ride shows elapsed time, power, cadence, and available heart rate.
   Fullscreen Arcade has the same action in its toolbar.
   Phones put those actions on a separate row below the device name. While the
   header is hidden during an Arcade ride, labeled in-game mode/menu buttons appear;
@@ -363,6 +365,13 @@ To build the app from source:
    ```bash
    flutter run
    ```
+
+### iOS build requirements
+
+The app supports iOS 15.0 and later. Build with Xcode 27 or later and the
+iOS 27 SDK or later. In the iOS Xcode Cloud workflow, select Xcode 27 or
+later under **Environment**. The post-clone script checks the selected Xcode
+and device SDK before preparing the archive.
 
 ### Apple signing (iOS and macOS)
 

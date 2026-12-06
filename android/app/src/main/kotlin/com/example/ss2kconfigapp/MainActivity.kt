@@ -1,31 +1,35 @@
 package com.example.ss2kconfigapp
 
-import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import android.util.Rational
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity: FlutterActivity() {
 	private val powerChannelName = "com.example.ss2kconfigapp/power"
-	private var workoutPipChannel: MethodChannel? = null
+	private var workoutOverlayChannel: MethodChannel? = null
+	private var workoutOverlay: WorkoutOverlayWindow? = null
+	private var pendingOverlayPermission: MethodChannel.Result? = null
 
 	override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 		super.configureFlutterEngine(flutterEngine)
 
-		workoutPipChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.smartspin2k.app/workout_pip").apply {
+		workoutOverlayChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.smartspin2k.app/workout_overlay").apply {
 			setMethodCallHandler { call, result ->
 				when (call.method) {
-					"isSupported" -> result.success(supportsWorkoutPip())
-					"enter" -> result.success(enterWorkoutPip())
+					"isSupported" -> result.success(true)
+					"requestPermission" -> requestOverlayPermission(result)
+					"enter" -> result.success(openOverlay(flutterEngine))
+					"close" -> {
+						closeOverlay()
+						result.success(null)
+					}
 					else -> result.notImplemented()
 				}
 			}
@@ -49,29 +53,64 @@ class MainActivity: FlutterActivity() {
 			}
 	}
 
-	private fun supportsWorkoutPip(): Boolean =
-		Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-			packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-
-	private fun enterWorkoutPip(): Boolean {
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !supportsWorkoutPip()) return false
-		val params = PictureInPictureParams.Builder().setAspectRatio(Rational(2, 1)).build()
-		return try {
-			enterPictureInPictureMode(params)
-		} catch (_: IllegalStateException) {
-			// The activity may have left the foreground during the menu transition.
-			false
+	private fun requestOverlayPermission(result: MethodChannel.Result) {
+		if (Settings.canDrawOverlays(this) || pendingOverlayPermission != null) {
+			result.success(Settings.canDrawOverlays(this))
+			return
+		}
+		pendingOverlayPermission = result
+		try {
+			startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+		} catch (_: ActivityNotFoundException) {
+			finishPermissionRequest()
+		} catch (_: SecurityException) {
+			finishPermissionRequest()
 		}
 	}
 
-	override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
-		super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
-		workoutPipChannel?.invokeMethod("modeChanged", inPictureInPictureMode)
+	private fun finishPermissionRequest() {
+		pendingOverlayPermission?.success(Settings.canDrawOverlays(this))
+		pendingOverlayPermission = null
+	}
+
+	private fun openOverlay(engine: FlutterEngine): Boolean {
+		if (!Settings.canDrawOverlays(this) || isFinishing || !hasWindowFocus()) return false
+		if (workoutOverlay != null) return true
+		val overlay = WorkoutOverlayWindow(this, engine)
+		if (!overlay.show()) return false
+		workoutOverlay = overlay
+		if (moveTaskToBack(true)) return true
+		closeOverlay()
+		return false
+	}
+
+	private fun closeOverlay() {
+		val overlay = workoutOverlay ?: return
+		overlay.close()
+		workoutOverlay = null
+		workoutOverlayChannel?.invokeMethod("modeChanged", false)
+	}
+
+	// The activity is stopped while the same engine is drawing the visible overlay.
+	override fun shouldDispatchAppLifecycleState() = workoutOverlay == null
+
+	override fun onResume() {
+		closeOverlay()
+		super.onResume()
+	}
+
+	override fun onWindowFocusChanged(hasFocus: Boolean) {
+		super.onWindowFocusChanged(hasFocus)
+		if (hasFocus) finishPermissionRequest()
 	}
 
 	override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-		workoutPipChannel?.setMethodCallHandler(null)
-		workoutPipChannel = null
+		workoutOverlay?.close(restoreActivity = false)
+		workoutOverlay = null
+		pendingOverlayPermission?.success(false)
+		pendingOverlayPermission = null
+		workoutOverlayChannel?.setMethodCallHandler(null)
+		workoutOverlayChannel = null
 		super.cleanUpFlutterEngine(flutterEngine)
 	}
 
