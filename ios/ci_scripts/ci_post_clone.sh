@@ -38,7 +38,7 @@ EOF
 
 # Install Flutter using git.
 git clone https://github.com/flutter/flutter.git --depth 1 -b "$FLUTTER_VERSION" $HOME/flutter
-export PATH="$PATH:$HOME/flutter/bin"
+export PATH="$HOME/flutter/bin:$PATH"
 
 flutter config --enable-swift-package-manager
 
@@ -51,13 +51,13 @@ flutter pub get
 # Bundle small previews of the current screens before the archive build.
 flutter test tool/generate_device_previews_test.dart
 
-# Work around Flutter regenerating its aggregate Swift package at iOS 13.
-/bin/sh ios/ci_scripts/patch_flutter_spm_deployment_target.sh
+# Prepare the Xcode configuration, Swift package, and CocoaPods before
+# Xcode Cloud resolves packages. A scheme pre-action only runs at build time.
+echo "Preparing Flutter iOS build configuration and dependencies"
+flutter build ios --config-only --release --no-codesign
 
-# Prepare the remaining CocoaPods-backed plugins. Xcode Cloud performs the
-# actual release build in its Archive step, and the shared Runner scheme's
-# pre-action generates the SwiftPM package before that build starts.
-cd ios
-pod install
+# Retain the deployment-floor workaround for the generated package.
+echo "Checking generated Flutter SwiftPM deployment target"
+/bin/sh ios/ci_scripts/patch_flutter_spm_deployment_target.sh
 
 exit 0
