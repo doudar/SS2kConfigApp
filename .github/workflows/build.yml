@@ -141,7 +141,9 @@ jobs:
         run: echo "ANDROID_BUILD_NUMBER=$((1000 + ${{ github.run_number }}))" >> $GITHUB_ENV
 
       - name: Build Android APK
-        run: flutter build apk --build-number=$ANDROID_BUILD_NUMBER
+        env:
+          ORG_GRADLE_PROJECT_githubApk: 'true'
+        run: flutter build apk --build-number=$ANDROID_BUILD_NUMBER --dart-define=GITHUB_RELEASE_TAG=${{ needs.prepare.outputs.version }} --dart-define=GITHUB_ASSET_SUFFIX=.apk
 
       - name: Build Android App Bundle
         run: flutter build appbundle --build-number=$ANDROID_BUILD_NUMBER
@@ -269,7 +271,7 @@ jobs:
           # GitHub artifacts are unsigned; Xcode Cloud uses the generated signing config.
           FLUTTER_XCODE_CODE_SIGNING_ALLOWED: 'NO'
           FLUTTER_XCODE_CODE_SIGNING_REQUIRED: 'NO'
-        run: flutter build macos --release
+        run: flutter build macos --release --dart-define=GITHUB_RELEASE_TAG=${{ needs.prepare.outputs.version }} --dart-define=GITHUB_ASSET_SUFFIX=.zip
 
       - name: Create artifacts
         run: |
@@ -466,7 +468,7 @@ jobs:
           export CXX=clang++
           flutter config --no-analytics
           # Build (native arch)
-          flutter build linux --release -v
+          flutter build linux --release -v --dart-define=GITHUB_RELEASE_TAG=${{ needs.prepare.outputs.version }} --dart-define=GITHUB_ASSET_SUFFIX=-${{ matrix.arch }}.deb
           
       - name: Create Debian Package
         run: |
@@ -688,7 +690,7 @@ jobs:
         run: flutter test tool/generate_device_previews_test.dart
 
       - name: Build Windows App
-        run: flutter build windows --release
+        run: flutter build windows --release --dart-define=GITHUB_RELEASE_TAG=${{ needs.prepare.outputs.version }} --dart-define=GITHUB_ASSET_SUFFIX=-windows.exe
 
       - name: Create Inno Setup installer
         shell: bash

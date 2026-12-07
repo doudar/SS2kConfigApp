@@ -1,132 +1,118 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
-
-const googlePlayAppUrl =
-    'https://play.google.com/store/apps/details?id=com.smartspin2k.app&hl=en_US';
-const appleAppStoreUrl =
-    'https://apps.apple.com/us/app/smartspin2k-companion-app/id6477836948';
+import 'package:path_provider/path_provider.dart';
 
 class AppRelease {
-  const AppRelease({
-    required this.version,
-    required this.releasePageUrl,
-    this.androidApkUrl,
-  });
+  const AppRelease(this.version, this.downloadUrl, this.sha256Digest);
 
   final String version;
-  final String releasePageUrl;
-  final String? androidApkUrl;
+  final Uri downloadUrl;
+  final String? sha256Digest;
 }
 
 class AppReleaseService {
-  const AppReleaseService();
-
-  static final Uri releasesUri = Uri.parse(
-    'https://api.github.com/repos/doudar/SS2kConfigApp/releases',
+  static const _repository = 'doudar/SS2kConfigApp';
+  static final releasesUri = Uri.https(
+    'api.github.com',
+    '/repos/$_repository/releases/latest',
   );
 
-  Future<AppRelease?> fetchLatest() async {
-    final response = await http.get(releasesUri);
-    if (response.statusCode != 200) {
-      throw AppReleaseException(
-        'Unable to check app releases (HTTP ${response.statusCode}).',
-      );
-    }
-    return parseLatestAppRelease(response.body);
-  }
-}
-
-class AppReleaseException implements Exception {
-  const AppReleaseException(this.message);
-
-  final String message;
-
-  @override
-  String toString() => message;
-}
-
-AppRelease? parseLatestAppRelease(String responseBody) {
-  final decoded = json.decode(responseBody);
-  if (decoded is! List) {
-    throw const FormatException('GitHub app release response was not a list.');
-  }
-
-  for (final item in decoded) {
-    if (item is! Map<String, dynamic> ||
-        item['draft'] == true ||
-        item['prerelease'] == true) {
-      continue;
+  static Future<AppRelease?> check(String installedTag, String suffix) async {
+    if (installedTag.isEmpty || suffix.isEmpty) return null;
+    final response = await http
+        .get(releasesUri)
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200) return null;
+    final release = jsonDecode(response.body);
+    if (release is! Map ||
+        release['draft'] == true ||
+        release['prerelease'] == true) {
+      return null;
     }
 
-    final tag = item['tag_name'];
-    final releasePageUrl = item['html_url'];
-    final assets = item['assets'];
-    if (tag is! String || releasePageUrl is! String || assets is! List) {
-      continue;
+    final tag = release['tag_name'];
+    final assets = release['assets'];
+    if (tag is! String ||
+        !isAppVersionNewer(tag, installedTag) ||
+        assets is! List) {
+      return null;
     }
-
-    String? androidApkUrl;
-    final expectedApkName = 'ss2kconfigapp-$tag.apk'.toLowerCase();
-    for (final asset in assets) {
-      if (asset is Map<String, dynamic> &&
-          asset['name']?.toString().toLowerCase() == expectedApkName) {
-        final url = asset['browser_download_url'];
-        if (url is String) androidApkUrl = url;
-        break;
+    final name = 'ss2kconfigapp-$tag$suffix';
+    for (final asset in assets.whereType<Map>()) {
+      if (asset['name'] != name) continue;
+      final url = Uri.tryParse(asset['browser_download_url']?.toString() ?? '');
+      final expected = '/$_repository/releases/download/$tag/$name';
+      if (url == null ||
+          url.scheme != 'https' ||
+          url.host != 'github.com' ||
+          '/${url.pathSegments.join('/')}' != expected) {
+        return null;
       }
+      final digest = RegExp(
+        r'^sha256:([0-9a-f]{64})$',
+      ).firstMatch(asset['digest']?.toString() ?? '')?.group(1);
+      if (suffix == '.apk' && digest == null) return null;
+      return AppRelease(tag, url, digest);
     }
-
-    return AppRelease(
-      version: tag,
-      releasePageUrl: releasePageUrl,
-      androidApkUrl: androidApkUrl,
-    );
+    return null;
   }
-  return null;
+
+  /// Stage the verified APK in the cache directory shared with Android's installer.
+  static Future<void> downloadApk(
+    AppRelease release, {
+    Directory? cacheDirectory,
+  }) async {
+    final cache = cacheDirectory ?? await getTemporaryDirectory();
+    final directory = await Directory('${cache.path}/app-updates').create();
+    final file = File('${directory.path}/update.apk');
+    if (await file.exists() &&
+        (await sha256.bind(file.openRead()).first).toString() ==
+            release.sha256Digest) {
+      return;
+    }
+    final staging = await directory.createTemp('download-');
+    final client = http.Client();
+    try {
+      final response = await client
+          .send(http.Request('GET', release.downloadUrl))
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode != 200) {
+        throw HttpException(
+          'APK download returned HTTP ${response.statusCode}',
+        );
+      }
+      final partial = File('${staging.path}/update.apk');
+      await response.stream
+          .timeout(const Duration(seconds: 30))
+          .pipe(partial.openWrite());
+      final digest = await sha256.bind(partial.openRead()).first;
+      if (digest.toString() != release.sha256Digest) {
+        throw const FormatException(
+          'APK checksum did not match the GitHub release.',
+        );
+      }
+      await partial.rename(file.path);
+    } finally {
+      client.close();
+      await staging.delete(recursive: true);
+    }
+  }
 }
 
+// Android versionCode comes from the CI run number. Compare GitHub tags on
+// both sides, including the numeric suffix for rebuilds of the same version.
 bool isAppVersionNewer(String available, String installed) {
-  final availableVersion = _parseAppVersion(available);
-  final installedVersion = _parseAppVersion(installed);
-  if (availableVersion == null || installedVersion == null) return false;
-
-  for (var index = 0; index < availableVersion.length; index++) {
-    if (availableVersion[index] != installedVersion[index]) {
-      return availableVersion[index] > installedVersion[index];
-    }
+  final pattern = RegExp(r'^(\d+)\.(\d+)\.(\d+)\+(\d+)(?:-(\d+))?$');
+  final candidate = pattern.firstMatch(available);
+  final current = pattern.firstMatch(installed);
+  if (candidate == null || current == null) return false;
+  for (var index = 1; index <= candidate.groupCount; index++) {
+    final a = int.parse(candidate.group(index) ?? '0');
+    final b = int.parse(current.group(index) ?? '0');
+    if (a != b) return a > b;
   }
   return false;
-}
-
-/// GitHub may append `-1`, `-2`, etc. when rebuilding an existing pubspec
-/// version. Those tags contain the same application version and build number,
-/// so only the `major.minor.patch+build` portion participates in comparison.
-List<int>? _parseAppVersion(String version) {
-  final match = RegExp(r'(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?').firstMatch(version);
-  if (match == null) return null;
-  return [
-    int.parse(match.group(1)!),
-    int.parse(match.group(2)!),
-    int.parse(match.group(3)!),
-    int.tryParse(match.group(4) ?? '') ?? 0,
-  ];
-}
-
-Uri appUpdateDestination({
-  required TargetPlatform platform,
-  required String? installerStore,
-  required AppRelease release,
-}) {
-  if (platform == TargetPlatform.android) {
-    if (installerStore?.toLowerCase() == 'com.android.vending') {
-      return Uri.parse(googlePlayAppUrl);
-    }
-    return Uri.parse(release.androidApkUrl ?? release.releasePageUrl);
-  }
-  if (platform == TargetPlatform.iOS) {
-    return Uri.parse(appleAppStoreUrl);
-  }
-  return Uri.parse(release.releasePageUrl);
 }

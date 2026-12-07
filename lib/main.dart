@@ -18,10 +18,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:app_links/app_links.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'services/strava_service.dart';
 import 'services/rider_profiles.dart';
@@ -35,7 +32,6 @@ import 'utils/onboarding/wizard_session.dart';
 import 'utils/theme_provider.dart';
 import 'utils/device_data.dart' show DeviceData;
 import 'utils/demo.dart' show demoModeBypass;
-import 'utils/app_release_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -65,7 +61,6 @@ class SmartSpin2kApp extends StatefulWidget {
 }
 
 class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
-  static const String _dismissedAppReleaseKey = 'dismissed_app_release';
   static const MethodChannel _powerChannel = MethodChannel(
     'com.example.ss2kconfigapp/power',
   );
@@ -238,87 +233,6 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
     OnboardingState.completedNotifier.addListener(_onCompletedNotifierChanged);
     // React to demo-mode tap-target activated from ScanScreen or WelcomeStep.
     demoModeBypass.addListener(_onDemoModeChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_checkForAppUpdate());
-    });
-  }
-
-  Future<void> _checkForAppUpdate() async {
-    if (kIsWeb) return;
-
-    try {
-      final packageInfo = await PackageInfo.fromPlatform();
-      final release = await const AppReleaseService().fetchLatest();
-      if (!mounted || release == null) return;
-
-      final installedVersion =
-          '${packageInfo.version}+${packageInfo.buildNumber}';
-      if (!isAppVersionNewer(release.version, installedVersion)) return;
-
-      final prefs = await SharedPreferences.getInstance();
-      if (prefs.getString(_dismissedAppReleaseKey) == release.version) return;
-
-      final destination = appUpdateDestination(
-        platform: defaultTargetPlatform,
-        installerStore: packageInfo.installerStore,
-        release: release,
-      );
-      if (!mounted) return;
-      _showAppUpdateBanner(
-        release: release,
-        installedVersion: installedVersion,
-        destination: destination,
-      );
-    } catch (error) {
-      debugPrint('Unable to check for an app update: $error');
-    }
-  }
-
-  void _showAppUpdateBanner({
-    required AppRelease release,
-    required String installedVersion,
-    required Uri destination,
-  }) {
-    final messenger = _scaffoldKey.currentState;
-    if (messenger == null) return;
-
-    messenger.hideCurrentMaterialBanner();
-    messenger.showMaterialBanner(
-      MaterialBanner(
-        leading: const Icon(Icons.system_update_alt),
-        content: Text(
-          'SmartSpin2k Companion ${release.version} is available. '
-          'You have $installedVersion.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              messenger.hideCurrentMaterialBanner();
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString(_dismissedAppReleaseKey, release.version);
-            },
-            child: const Text('NOT NOW'),
-          ),
-          FilledButton.tonal(
-            onPressed: () async {
-              messenger.hideCurrentMaterialBanner();
-              final launched = await launchUrl(
-                destination,
-                mode: LaunchMode.externalApplication,
-              );
-              if (!launched) {
-                messenger.showSnackBar(
-                  const SnackBar(
-                    content: Text('Unable to open the app update page.'),
-                  ),
-                );
-              }
-            },
-            child: const Text('UPDATE'),
-          ),
-        ],
-      ),
-    );
   }
 
   void _onCompletedNotifierChanged() {

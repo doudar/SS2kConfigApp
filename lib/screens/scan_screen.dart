@@ -18,6 +18,7 @@ import 'workout_screen.dart';
 import '../utils/snackbar.dart';
 import '../utils/device_data.dart';
 import '../widgets/scan_result_tile.dart';
+import '../widgets/app_update_banner.dart';
 import '../utils/demo.dart';
 import 'onboarding/onboarding_wizard.dart';
 import '../utils/onboarding/wizard_session.dart';
@@ -471,6 +472,7 @@ class _ScanScreenState extends State<ScanScreen> {
                           constraints: const BoxConstraints(maxWidth: 1200),
                           child: Column(
                             children: [
+                              const AppUpdateBanner(),
                               ..._buildScanResultTiles(context),
                               if (_results.isNotEmpty)
                                 const SizedBox(height: 16),
