@@ -244,12 +244,25 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
   }
 
   Future<void> _checkForAppUpdate() async {
-    if (kIsWeb) return;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        !standaloneApkUpdates) {
+      return;
+    }
 
     try {
       final packageInfo = await PackageInfo.fromPlatform();
+      if (!mounted ||
+          !supportsApkUpdates(
+            platform: defaultTargetPlatform,
+            installerStore: packageInfo.installerStore,
+          )) {
+        return;
+      }
+
       final release = await const AppReleaseService().fetchLatest();
-      if (!mounted || release == null) return;
+      final apkUrl = release?.androidApkUrl;
+      if (!mounted || release == null || apkUrl == null) return;
 
       final installedVersion =
           '${packageInfo.version}+${packageInfo.buildNumber}';
@@ -258,16 +271,11 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getString(_dismissedAppReleaseKey) == release.version) return;
 
-      final destination = appUpdateDestination(
-        platform: defaultTargetPlatform,
-        installerStore: packageInfo.installerStore,
-        release: release,
-      );
       if (!mounted) return;
       _showAppUpdateBanner(
         release: release,
         installedVersion: installedVersion,
-        destination: destination,
+        destination: Uri.parse(apkUrl),
       );
     } catch (error) {
       debugPrint('Unable to check for an app update: $error');

@@ -140,8 +140,9 @@ jobs:
       - name: Compute Android versionCode
         run: echo "ANDROID_BUILD_NUMBER=$((1000 + ${{ github.run_number }}))" >> $GITHUB_ENV
 
+      # Only the standalone GitHub APK can offer GitHub APK updates.
       - name: Build Android APK
-        run: flutter build apk --build-number=$ANDROID_BUILD_NUMBER
+        run: flutter build apk --build-number=$ANDROID_BUILD_NUMBER --dart-define=SS2K_STANDALONE_APK=true
 
       - name: Build Android App Bundle
         run: flutter build appbundle --build-number=$ANDROID_BUILD_NUMBER

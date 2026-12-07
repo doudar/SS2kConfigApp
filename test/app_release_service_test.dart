@@ -3,12 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ss2kconfigapp/utils/app_release_service.dart';
 
 void main() {
-  const release = AppRelease(
-    version: '1.3.3+67',
-    releasePageUrl: 'https://github.com/doudar/SS2kConfigApp/releases/67',
-    androidApkUrl: 'https://github.com/doudar/SS2kConfigApp/app-67.apk',
-  );
-
   group('app version comparison', () {
     test('detects newer semantic and build versions', () {
       expect(isAppVersionNewer('1.4.0+1', '1.3.9+99'), isTrue);
@@ -57,41 +51,56 @@ void main() {
     });
   });
 
-  group('update destination', () {
-    test('Google Play installs return to Google Play', () {
-      final destination = appUpdateDestination(
-        platform: TargetPlatform.android,
-        installerStore: 'com.android.vending',
-        release: release,
-      );
-      expect(destination.toString(), googlePlayAppUrl);
+  group('APK update eligibility', () {
+    test('Play bundles stay disabled even with no installer name', () {
+      for (final installer in ['com.android.vending', null, '']) {
+        expect(
+          supportsApkUpdates(
+            platform: TargetPlatform.android,
+            installerStore: installer,
+            standaloneApk: false,
+          ),
+          isFalse,
+        );
+      }
     });
 
-    test('sideloaded Android installs receive the release APK', () {
-      final destination = appUpdateDestination(
-        platform: TargetPlatform.android,
-        installerStore: null,
-        release: release,
+    test('Play installer wins even for an APK-enabled build', () {
+      expect(
+        supportsApkUpdates(
+          platform: TargetPlatform.android,
+          installerStore: 'com.android.vending',
+          standaloneApk: true,
+        ),
+        isFalse,
       );
-      expect(destination.toString(), release.androidApkUrl);
     });
 
-    test('iOS installs return to the App Store', () {
-      final destination = appUpdateDestination(
-        platform: TargetPlatform.iOS,
-        installerStore: null,
-        release: release,
-      );
-      expect(destination.toString(), appleAppStoreUrl);
+    test('standalone APK works with a system installer or no installer', () {
+      for (final installer in ['com.google.android.packageinstaller', null]) {
+        expect(
+          supportsApkUpdates(
+            platform: TargetPlatform.android,
+            installerStore: installer,
+            standaloneApk: true,
+          ),
+          isTrue,
+        );
+      }
     });
 
-    test('desktop builds use the GitHub release page', () {
-      final destination = appUpdateDestination(
-        platform: TargetPlatform.windows,
-        installerStore: null,
-        release: release,
-      );
-      expect(destination.toString(), release.releasePageUrl);
+    test('other platforms never offer APK updates', () {
+      for (final platform in TargetPlatform.values) {
+        if (platform == TargetPlatform.android) continue;
+        expect(
+          supportsApkUpdates(
+            platform: platform,
+            installerStore: null,
+            standaloneApk: true,
+          ),
+          isFalse,
+        );
+      }
     });
   });
 }
