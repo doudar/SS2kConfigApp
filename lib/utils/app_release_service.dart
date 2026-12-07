@@ -3,10 +3,18 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-const googlePlayAppUrl =
-    'https://play.google.com/store/apps/details?id=com.smartspin2k.app&hl=en_US';
-const appleAppStoreUrl =
-    'https://apps.apple.com/us/app/smartspin2k-companion-app/id6477836948';
+/// Only the standalone release APK opts in. An unknown installer does not
+/// distinguish a sideload from a store install.
+const standaloneApkUpdates = bool.fromEnvironment('SS2K_STANDALONE_APK');
+
+bool supportsApkUpdates({
+  required TargetPlatform platform,
+  required String? installerStore,
+  bool standaloneApk = standaloneApkUpdates,
+}) =>
+    platform == TargetPlatform.android &&
+    standaloneApk &&
+    installerStore?.trim().toLowerCase() != 'com.android.vending';
 
 class AppRelease {
   const AppRelease({
@@ -112,21 +120,4 @@ List<int>? _parseAppVersion(String version) {
     int.parse(match.group(3)!),
     int.tryParse(match.group(4) ?? '') ?? 0,
   ];
-}
-
-Uri appUpdateDestination({
-  required TargetPlatform platform,
-  required String? installerStore,
-  required AppRelease release,
-}) {
-  if (platform == TargetPlatform.android) {
-    if (installerStore?.toLowerCase() == 'com.android.vending') {
-      return Uri.parse(googlePlayAppUrl);
-    }
-    return Uri.parse(release.androidApkUrl ?? release.releasePageUrl);
-  }
-  if (platform == TargetPlatform.iOS) {
-    return Uri.parse(appleAppStoreUrl);
-  }
-  return Uri.parse(release.releasePageUrl);
 }
