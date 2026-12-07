@@ -7,9 +7,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
+
+class UpdateFileProvider : FileProvider()
 
 class MainActivity: FlutterActivity() {
 	private val powerChannelName = "com.example.ss2kconfigapp/power"
@@ -19,6 +23,25 @@ class MainActivity: FlutterActivity() {
 
 	override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 		super.configureFlutterEngine(flutterEngine)
+
+		MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.smartspin2k.app/update")
+			.setMethodCallHandler { call, result ->
+				if (call.method != "installApk") {
+					result.notImplemented()
+					return@setMethodCallHandler
+				}
+				try {
+					val file = File(cacheDir, "app-updates/update.apk")
+					val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
+					startActivity(Intent(Intent.ACTION_VIEW).apply {
+						setDataAndType(uri, "application/vnd.android.package-archive")
+						addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+					})
+					result.success(null)
+				} catch (e: Exception) {
+					result.error("install_failed", e.localizedMessage, null)
+				}
+			}
 
 		workoutOverlayChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.smartspin2k.app/workout_overlay").apply {
 			setMethodCallHandler { call, result ->
