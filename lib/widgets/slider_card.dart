@@ -30,7 +30,6 @@ class _sliderCardState extends State<sliderCard> {
   final controller = TextEditingController();
   StreamSubscription<CharacteristicChangeEvent>? _charSubscription;
   bool _userIsInteracting = false;
-  String? _pendingText;
 
   @override
   void initState() {
@@ -91,28 +90,6 @@ class _sliderCardState extends State<sliderCard> {
     setState(() {});
   }
 
-  Future<bool> _applyPendingText() async {
-    final text = _pendingText;
-    if (text == null) return true;
-    final number = double.tryParse(text);
-    if (number == null ||
-        !number.isFinite ||
-        (c['type'] != 'float' && int.tryParse(text) == null)) {
-      Snackbar.show(ABC.c, 'Enter a valid number', success: false);
-      return false;
-    }
-    verifyInput(text);
-    try {
-      await deviceData.writeToSS2kStrict(widget.device, c);
-      if (_pendingText == text) _pendingText = null;
-      return true;
-    } catch (error) {
-      if (mounted)
-        Snackbar.show(ABC.c, 'Failed to write setting: $error', success: false);
-      return false;
-    }
-  }
-
   Color _getTileColor() {
     if (c["value"] == noFirmSupport) return deactiveBackgroundColor;
     return DeviceSettingsStyle.accent(c["settingType"] as SettingType);
@@ -166,8 +143,12 @@ class _sliderCardState extends State<sliderCard> {
                 ),
                 style: TextStyle(fontSize: 24, color: Colors.white),
                 textAlign: TextAlign.center,
-                onChanged: (text) => _pendingText = text,
-                onSubmitted: (_) => _applyPendingText(),
+                onSubmitted: (t) {
+                  this.verifyInput(t);
+                  this.deviceData.writeToSS2k(this.widget.device, this.c);
+                  setState(() {});
+                  return this.widget.c["value"];
+                },
               ),
               const SizedBox(height: 15),
               SliderTheme(
@@ -187,7 +168,6 @@ class _sliderCardState extends State<sliderCard> {
                   divisions: 100,
                   value: constrainValue(this._currentSliderValue),
                   onChangeStart: (double v) {
-                    _pendingText = null;
                     _userIsInteracting = true;
                   },
                   onChanged: (double v) {
@@ -239,7 +219,7 @@ class _sliderCardState extends State<sliderCard> {
                       ),
                     ),
                     onPressed: () async {
-                      if (!await _applyPendingText() || !mounted) return;
+                      //Find the save command and execute it
                       await this.deviceData.writeCommand(
                         this.widget.device,
                         saveVname,
