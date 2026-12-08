@@ -78,6 +78,20 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('Basic room temperature saves a typed value before persisting', (
+    tester,
+  ) async {
+    final room = setting('BLE_roomTemperatureF')..['value'] = '72';
+    await host(tester, SettingEditor(device: device, c: room));
+    await tester.enterText(find.byType(TextField), '65');
+    await tap(tester, 'SAVE');
+    expect(data.writes, [
+      [2, 0x39, 65, 0],
+      [2, 0x18, 1], // The paired transport canonicalizes this legacy action.
+    ]);
+    expect(find.text('Open'), findsOneWidget);
+  });
+
   for (final name in [ssidVname, passwordVname]) {
     testWidgets('$name saves before prompting and Later does not reboot', (
       tester,
