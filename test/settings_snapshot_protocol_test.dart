@@ -17,6 +17,18 @@ List<int> _chunk(int index, int count, List<int> payload) => <int>[
 ];
 
 void main() {
+  test('room temperature is a basic editable setting in whole Fahrenheit', () {
+    final setting = createCustomCharacteristicFramework().singleWhere(
+      (entry) => entry['vName'] == 'BLE_roomTemperatureF',
+    );
+    expect(setting['settingType'], SettingType.basic);
+    expect(setting['isSetting'], true);
+    expect(setting['type'], 'int');
+    expect(setting['min'], 32);
+    expect(setting['max'], 110);
+    expect(setting['defaultData'], '72');
+  });
+
   test('reassembles out-of-order UTF-8 JSON chunks', () {
     final decoder = SettingsSnapshotDecoder();
     final bytes = utf8.encode(
@@ -118,6 +130,7 @@ void main() {
       'udpLogEnabled': true,
       'gearPreset': 0,
       'gearTeeth': [5011, 5012],
+      'roomTemperatureF': 65,
       'futureSetting': 123,
     }, createCustomCharacteristicFramework());
 
@@ -128,6 +141,7 @@ void main() {
       0x22: 1200,
       0x2d: true,
       0x2e: true,
+      0x39: 65,
       0x35: 0,
       0x34: [5011, 5012],
     });
