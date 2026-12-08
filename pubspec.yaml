@@ -1,6 +1,6 @@
 name: ss2kconfigapp
 description: Configures the SmartSpin2k using BLE
-version: 2.1.5+114
+version: 2.1.6+115
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: "none"
@@ -18,7 +18,7 @@ dependencies:
   ss2k_protocol:
     git:
       url: https://github.com/doudar/SS2kProtocol.git
-      ref: fbe3d0fa52917c8b27d83a33f7603de0e2bbcb7f
+      ref: cb6c9bac36ec647453689036b12db4e6c46601f2
   flutter_secure_storage: ^10.0.0
   pointycastle: ^4.0.0
   crypto: ^3.0.6
