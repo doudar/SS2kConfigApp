@@ -45,12 +45,13 @@ class WorkoutScreen extends StatefulWidget {
 }
 
 class _WorkoutScreenState extends State<WorkoutScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   String? _workoutName;
   bool _arcadeMode = false;
   RiderHousehold? _household;
   bool _switchingRider = false, _riderLoadFailed = false;
   late bool _ridePlaying;
+  Timer? _wakeLockTimer;
 
   bool get _canSwitchRider =>
       !_startingWorkout &&
@@ -162,6 +163,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       unawaited(deviceData.ensureFtmsNotifications(widget.device));
     _workoutController = WorkoutController(deviceData, widget.device);
     _ridePlaying = _workoutController.isPlaying;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      WidgetsBinding.instance.addObserver(this);
+      _syncWakeLockChecks();
+    }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       _overlayChannel.setMethodCallHandler(_handleOverlayChange);
       unawaited(_checkOverlaySupport());
@@ -187,6 +192,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       if (_isDisposing) return; // Skip any animation updates while disposing
       if (_ridePlaying != _workoutController.isPlaying) {
         setState(() => _ridePlaying = _workoutController.isPlaying);
+        _syncWakeLockChecks();
       }
 
       final lastUpdate = deviceData.lastFtmsUpdate;
@@ -265,6 +271,36 @@ class _WorkoutScreenState extends State<WorkoutScreen>
 
     // Reconnection is handled centrally by DeviceData.startConnectionMonitor.
     // No per-screen reconnect timer needed.
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncWakeLockChecks();
+  }
+
+  void _syncWakeLockChecks() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    _wakeLockTimer?.cancel();
+    if (!_ridePlaying ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    // Recover before a short Auto-Lock interval, even without a lifecycle event.
+    final timer = Timer.periodic(const Duration(seconds: 15), _checkWakeLock);
+    _wakeLockTimer = timer;
+    unawaited(_checkWakeLock(timer));
+  }
+
+  Future<void> _checkWakeLock(Timer timer) async {
+    try {
+      if (await WakelockPlus.enabled || !timer.isActive) return;
+      // wakelock_plus guards iOS idle timer writes while locked. Clear that
+      // guard first or another enable can leave a lost lock unchanged.
+      await WakelockPlus.disable();
+      if (timer.isActive) await WakelockPlus.enable();
+    } on PlatformException catch (error) {
+      debugPrint('Could not restore workout wake lock: $error');
+    }
   }
 
   Future<void> _loadArcadePreferences() async {
@@ -499,6 +535,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   @override
   void dispose() {
     _isDisposing = true;
+    WidgetsBinding.instance.removeObserver(this);
+    _wakeLockTimer?.cancel();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       _overlayChannel.setMethodCallHandler(null);
       if (_mediaBeforeOverlay != null)
