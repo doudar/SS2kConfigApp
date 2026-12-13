@@ -76,6 +76,9 @@ class WorkoutCoachRepository {
   static Future<List<CoachCandidate>>? _candidates;
   static DateTime? _candidatesAt;
   static final _pendingRemote = <String, Future<void>>{};
+  // A refreshed library gets a new list, so derived candidates always follow
+  // the picker snapshot without storing another copy of the workouts on disk.
+  static final _libraryCandidates = Expando<Future<List<CoachCandidate>>>();
 
   static bool _canReadPowerProfile(Map<String, String?> tokens) {
     final athlete = tokens['athleteId'];
@@ -197,15 +200,24 @@ class WorkoutCoachRepository {
           ),
         );
       }
-      candidates.addAll(
-        await compute(
-          parseCoachCandidates,
-          (cache['choices'] as List? ?? [])
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList(),
-        ),
+      // Only opening the library should fetch folders, even after expiry.
+      final folders = await IntervalsService.cachedWorkoutFolders(
+        riderId: prefs.riderId,
       );
+      if (folders.isNotEmpty) {
+        final parsed = await (_libraryCandidates[folders] ??= compute(
+          _parseLibraryCandidates,
+          folders,
+        ));
+        final current = await IntervalsService.getStoredTokens(
+          riderId: prefs.riderId,
+        );
+        if (current['athleteId'] == account &&
+            current['accessToken'] == tokens['accessToken'] &&
+            current['scope'] == tokens['scope']) {
+          candidates.addAll(parsed);
+        }
+      }
       reconnect =
           cache['permission'] == true || cache['wellnessPermission'] == true;
       final wellnessAt = DateTime.tryParse('${cache['wellnessAt']}');
@@ -332,6 +344,9 @@ class WorkoutCoachRepository {
       return;
     cache['attemptAt'] = now.toIso8601String();
     cache['scope'] = tokens['scope'];
+    // Drop the legacy coach-only library on the next sync.
+    cache.remove('choices');
+    cache.remove('libraryAt');
     String day(DateTime d) =>
         '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
     Future<dynamic> get(String path, [Map<String, String>? query]) async {
@@ -410,16 +425,6 @@ class WorkoutCoachRepository {
         }
       }(),
       () async {
-        final at = DateTime.tryParse('${cache['libraryAt']}');
-        if (at != null && now.difference(at) < const Duration(hours: 1)) return;
-        try {
-          final folders = await get('folders');
-          if (folders is! List) throw const FormatException('Invalid library');
-          cache['choices'] = await compute(parseIntervalsCoachChoices, folders);
-          cache['libraryAt'] = now.toIso8601String();
-        } catch (_) {}
-      }(),
-      () async {
         try {
           final rows = await get('wellness', {
             'oldest': day(now.subtract(const Duration(days: 28))),
@@ -482,6 +487,9 @@ List<CoachWellness> parseIntervalsCoachWellness(List<dynamic> rows) => rows
     .whereType<CoachWellness>()
     .where((r) => r.hasRecovery || r.hasFitness)
     .toList();
+
+List<CoachCandidate> _parseLibraryCandidates(List<dynamic> folders) =>
+    parseCoachCandidates(parseIntervalsCoachChoices(folders));
 
 List<Map<String, dynamic>> parseIntervalsCoachChoices(List<dynamic> folders) {
   final result = <Map<String, dynamic>>[];

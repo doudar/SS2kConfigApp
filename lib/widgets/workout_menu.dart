@@ -29,8 +29,6 @@ import 'ride_map_dialog.dart';
 /// hosting screen (`WorkoutScreen`) only supplies dependencies and reacts
 /// to workout load events via a single callback.
 class WorkoutMenu extends StatelessWidget {
-  static ({String rider, int connection, List<Map<String, dynamic>> folders})? _intervalsFoldersCache;
-
   const WorkoutMenu({
     super.key,
     required this.workoutController,
@@ -313,27 +311,22 @@ class WorkoutMenu extends StatelessWidget {
       await showDialog<Map<String, dynamic>>(
         context: context,
         builder: (dialogCtx) {
-          final cached = _intervalsFoldersCache;
-          List<Map<String, dynamic>> folders = cached != null && cached.rider == rider && cached.connection == connection ? cached.folders : [];
-          bool isLoading = folders.isEmpty;
+          List<Map<String, dynamic>> folders = [];
+          bool isLoading = true;
           String? error;
           bool started = false;
 
-          Future<void> loadFolders(StateSetter setState) async {
+          Future<void> loadFolders(StateSetter setState, {bool forceRefresh = false}) async {
+            if (!dialogCtx.mounted || !current()) return;
             setState(() {
               isLoading = true;
               error = null;
               started = true;
             });
             try {
-              final fetched = await IntervalsService.getWorkoutFolders(riderId: rider);
+              final fetched = await IntervalsService.getWorkoutFolders(riderId: rider, forceRefresh: forceRefresh);
               if (!current()) return;
-              if (fetched.isNotEmpty) {
-                _intervalsFoldersCache = (rider: rider, connection: connection, folders: fetched);
-                folders = fetched;
-              } else {
-                error = 'No Intervals.icu folders found';
-              }
+              folders = fetched;
             } catch (e) {
               error = 'Error loading folders: $e';
             } finally {
@@ -433,7 +426,7 @@ class WorkoutMenu extends StatelessWidget {
                     IconButton(
                       icon: const Icon(Icons.refresh),
                       tooltip: 'Refresh',
-                      onPressed: isLoading ? null : () => loadFolders(setState),
+                      onPressed: isLoading ? null : () => loadFolders(setState, forceRefresh: true),
                     ),
                   ],
                 ),

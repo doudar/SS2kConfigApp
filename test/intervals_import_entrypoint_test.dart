@@ -83,13 +83,17 @@ void main() {
               pixel,
         });
         IntervalsService.connectionChanges.value++;
+        IntervalsService.resetLibraryMemory();
         final directory = await tester.runAsync(
           () => Directory.systemTemp.createTemp('intervals_guardrail_ui'),
         );
         const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
         binding.defaultBinaryMessenger.setMockMethodCallHandler(
           pathChannel,
-          (_) async => directory!.path,
+          // Exercise the in-memory fallback under the widget test's fake clock.
+          (call) async => call.method == 'getApplicationCacheDirectory'
+              ? null
+              : directory!.path,
         );
         binding.defaultBinaryMessenger.setMockMethodCallHandler(
           const MethodChannel('flutter_tts'),
@@ -107,6 +111,7 @@ void main() {
         var selected = 0;
         var valid = false;
         var requests = 0;
+        var folderRequests = 0;
         await http.runWithClient(
           () async {
             await tester.pumpWidget(
@@ -136,9 +141,15 @@ void main() {
             Future<void> importFromRoute() async {
               await tap('OPEN IMPORTER');
               await tap('Intervals.icu Library');
+              expect(folderRequests, 1);
               if (route == 'calendar') {
                 await tap("Today's Intervals.icu Workout");
               } else {
+                if (valid) {
+                  await tester.tap(find.byTooltip('Refresh'));
+                  await tester.pumpAndSettle();
+                  expect(folderRequests, 2);
+                }
                 await tap('Synthetic folder');
                 await tap(name);
               }
@@ -164,7 +175,6 @@ void main() {
 
             await tap('Back to ride');
             valid = true;
-            IntervalsService.connectionChanges.value++;
             await importFromRoute();
             expect(selected, 1);
             expect(ride.segments, hasLength(2));
@@ -183,6 +193,7 @@ void main() {
           () => MockClient((request) async {
             requests++;
             if (request.url.path.endsWith('/folders')) {
+              folderRequests++;
               return http.Response(
                 jsonEncode([
                   {

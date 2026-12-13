@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/services/intervals_service.dart';
 import 'package:ss2kconfigapp/utils/workout/coach_power_profile.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
@@ -16,6 +17,7 @@ void main() {
   const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    IntervalsService.resetLibraryMemory();
     temp = await Directory.systemTemp.createTemp('ss2k_coach_test_');
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       pathChannel,
@@ -47,8 +49,12 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('intervals_access_token', 'test-token');
       await prefs.setString('intervals_athlete_id', 'athlete-one');
-      await prefs.setString('intervals_scope', 'ACTIVITY:WRITE,WELLNESS:READ');
+      await prefs.setString(
+        'intervals_scope',
+        'ACTIVITY:WRITE,WELLNESS:READ,LIBRARY:READ',
+      );
       var requests = 0;
+      var folderRequests = 0;
       WorkoutCoachRepository.createClient = () => MockClient((request) async {
         requests++;
         if (request.url.path.endsWith('power-curves.json')) {
@@ -103,6 +109,8 @@ void main() {
             200,
           );
         }
+        folderRequests++;
+        expect(request.url.path, endsWith('/folders'));
         return http.Response(
           jsonEncode([
             {
@@ -131,11 +139,12 @@ void main() {
         local.candidates.any((c) => c.choice.source == 'BUILT-IN'),
         isTrue,
       );
-      final remote = await WorkoutCoachRepository.load(
-        200,
-        refreshRemote: true,
+      final remote = await http.runWithClient(
+        () => WorkoutCoachRepository.load(200, refreshRemote: true),
+        WorkoutCoachRepository.createClient,
       );
-      expect(requests, 4);
+      expect(requests, 3);
+      expect(folderRequests, 0);
       expect(remote.powerProfile!.criticalPower, 242);
       expect(remote.powerProfile!.wPrimeJoules, 18500);
       expect(remote.powerProfile!.bestWatts, {
@@ -152,13 +161,40 @@ void main() {
       expect(remote.history.single.tss, 50);
       expect(
         remote.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
+        isFalse,
+      );
+      await http.runWithClient(
+        () => IntervalsService.getWorkoutFolders(),
+        WorkoutCoachRepository.createClient,
+      );
+      expect(folderRequests, 1);
+      final afterBrowsing = await WorkoutCoachRepository.load(
+        200,
+        refreshRemote: true,
+      );
+      expect(
+        afterBrowsing.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
         isTrue,
       );
-      await WorkoutCoachRepository.load(200, refreshRemote: true);
       expect(requests, 4);
+      // Even with an expired library, activity and wellness sync independently.
+      final library = temp.listSync().whereType<File>().singleWhere(
+        (f) => f.path.contains('intervals-library-'),
+      );
+      await library.setLastModified(
+        DateTime.now().subtract(const Duration(hours: 2)),
+      );
+      IntervalsService.resetLibraryMemory();
       await WorkoutCoachRepository.invalidateRemoteAttempt();
-      await WorkoutCoachRepository.load(200, refreshRemote: true);
-      // Explicit reconnect retries activity/wellness immediately; library stays cached.
+      final synced = await http.runWithClient(
+        () => WorkoutCoachRepository.load(200, refreshRemote: true),
+        WorkoutCoachRepository.createClient,
+      );
+      expect(
+        synced.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
+        isTrue,
+      );
+      expect(folderRequests, 1);
       expect(requests, 6);
       await WorkoutCoachRepository.saveGoal(CoachGoal.performance);
       expect(
@@ -205,7 +241,7 @@ void main() {
       expect(data.incomplete, isTrue);
       expect(data.candidates, isNotEmpty);
       await WorkoutCoachRepository.load(200, refreshRemote: true);
-      expect(requests, 3);
+      expect(requests, 2);
     },
   );
 
