@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/services.dart' show rootBundle;
 import '../../services/rider_profiles.dart';
@@ -225,6 +226,15 @@ class WorkoutStorage {
       return cached;
     }
 
+    final bytes = await renderWorkoutThumbnail(workoutContent);
+    if (bytes == null) return null;
+    final base64Data = base64Encode(bytes);
+    await prefs.setString('$_workoutThumbnailPrefix$workoutName', base64Data);
+    return base64Data;
+  }
+
+  /// Render independently of the saved library's name-based thumbnail cache.
+  static Future<Uint8List?> renderWorkoutThumbnail(String workoutContent) async {
     try {
       final parsedWorkout = WorkoutParser.parseZwoFile(workoutContent);
       if (parsedWorkout.segments.isEmpty) return null;
@@ -243,9 +253,7 @@ class WorkoutStorage {
       picture.dispose();
       if (byteData == null) return null;
 
-      final base64Data = base64Encode(byteData.buffer.asUint8List());
-      await prefs.setString('$_workoutThumbnailPrefix$workoutName', base64Data);
-      return base64Data;
+      return Uint8List.sublistView(byteData);
     } catch (_) {
       return null;
     }

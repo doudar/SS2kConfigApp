@@ -24,28 +24,29 @@ class _IntervalsWorkoutFolderDialogState
   late final _folders = <Map<String, dynamic>>[widget.folder];
 
   WorkoutSort _sort = WorkoutSort.original;
-  final _metrics = Map<Map<String, dynamic>, WorkoutPlanMetrics>.identity();
+  // Keep estimates for the lifetime of the cached workout, including reopens.
+  static final _metrics = Expando<WorkoutPlanMetrics>();
 
   WorkoutPlanMetrics _plan(Map<String, dynamic> workout) =>
-      _metrics.putIfAbsent(workout, () {
-        final seconds = int.tryParse('${workout['moving_time']}');
-        final load = double.tryParse('${workout['icu_training_load']}');
-        final duration = seconds != null && seconds > 0 ? seconds : null;
-        final reported = load != null && load.isFinite && load >= 0
-            ? load
-            : null;
-        if (duration != null && reported != null) {
-          return WorkoutPlanMetrics(seconds: duration, tss: reported);
-        }
-        final content = IntervalsWorkoutConverter.convertEventToZwo(workout);
-        final estimated = content == null
-            ? const WorkoutPlanMetrics()
-            : WorkoutPlanMetrics.fromZwo(content);
-        return WorkoutPlanMetrics(
-          seconds: duration ?? estimated.seconds,
-          tss: reported ?? estimated.tss,
-        );
-      });
+      _metrics[workout] ??= _estimate(workout);
+
+  WorkoutPlanMetrics _estimate(Map<String, dynamic> workout) {
+    final seconds = int.tryParse('${workout['moving_time']}');
+    final load = double.tryParse('${workout['icu_training_load']}');
+    final duration = seconds != null && seconds > 0 ? seconds : null;
+    final reported = load != null && load.isFinite && load >= 0 ? load : null;
+    if (duration != null && reported != null) {
+      return WorkoutPlanMetrics(seconds: duration, tss: reported);
+    }
+    final content = IntervalsWorkoutConverter.convertEventToZwo(workout);
+    final estimated = content == null
+        ? const WorkoutPlanMetrics()
+        : WorkoutPlanMetrics.fromZwo(content);
+    return WorkoutPlanMetrics(
+      seconds: duration ?? estimated.seconds,
+      tss: reported ?? estimated.tss,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

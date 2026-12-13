@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fit_tool/fit_tool.dart' show RecordMessage;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/services/intervals_service.dart';
+import 'package:ss2kconfigapp/utils/workout/gpx_to_fit.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -117,6 +119,106 @@ void main() {
   });
 
   test(
+    'identical response renews only the check time across restarts',
+    () async {
+      await browse();
+      final file = snapshot();
+      await file.setLastModified(
+        DateTime.now().subtract(const Duration(days: 1)),
+      );
+      IntervalsService.resetLibraryMemory();
+      final restored = await IntervalsService.cachedWorkoutFolders(
+        riderId: 'primary',
+      );
+      expect(await browse(), same(restored));
+      expect(requests, 2);
+      IntervalsService.resetLibraryMemory();
+      expect(await browse(), restored);
+      expect(requests, 2);
+    },
+  );
+
+  test(
+    'offline previews survive restart and only changed graphs are replaced',
+    () async {
+      Map<String, dynamic> workout(int power) => {
+        'name': 'Same name',
+        'workout_doc': {
+          'steps': [
+            for (final value in [60, power])
+              {
+                'duration': 60,
+                'power': {'value': value, 'units': '%ftp'},
+              },
+          ],
+        },
+      };
+      http.Response tree(int power) => http.Response(
+        jsonEncode([
+          {
+            'name': 'Parent',
+            'children': [
+              {
+                'name': 'Child',
+                'children': [workout(80), workout(power)],
+              },
+            ],
+          },
+        ]),
+        200,
+      );
+      Future<Uint8List?> preview(Map<String, dynamic> workout) =>
+          IntervalsService.workoutPreview(workout, riderId: 'primary');
+      List<File> previews() => directory
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.png'))
+          .toList();
+
+      response = tree(120);
+      await browse();
+      expect(previews(), isEmpty);
+      IntervalsService.resetLibraryMemory();
+      final saved = await IntervalsService.cachedWorkoutFolders(
+        riderId: 'primary',
+      );
+      final children = saved.single['children'].single['children'] as List;
+      final first = await preview(children.first);
+      final second = await preview(children.last);
+      expect(first, isNotNull);
+      expect(second, isNotNull);
+      expect(first, isNot(equals(second)));
+      expect(previews(), hasLength(2));
+      expect(requests, 1);
+      final files = previews();
+      for (final file in files) {
+        await file.setLastModified(DateTime(2020));
+      }
+      IntervalsService.resetLibraryMemory();
+      await browse(force: true);
+      expect(await preview({...workout(80), 'name': 'Renamed'}), first);
+      expect(await preview(workout(120)), second);
+      for (final file in files) {
+        expect((await file.lastModified()).year, 2020);
+      }
+      response = tree(95);
+      await browse(force: true);
+      expect(previews(), hasLength(1));
+      expect(await preview(workout(80)), first);
+      expect((await previews().single.lastModified()).year, 2020);
+      final damaged = previews().single;
+      await damaged.writeAsBytes(first!.take(24).toList());
+      IntervalsService.resetLibraryMemory();
+      expect(await preview(workout(80)), first);
+      expect(await damaged.readAsBytes(), first);
+      expect(await preview(workout(95)), isNot(equals(second)));
+      expect(previews(), hasLength(2));
+      await IntervalsService.clearTokens();
+      expect(directory.listSync(), isEmpty);
+    },
+  );
+
+  test(
     'manual refresh replaces the tree even when the new library is empty',
     () async {
       await browse();
@@ -174,6 +276,53 @@ void main() {
     expect((await browse()).single['name'], 'Other account');
     expect(requests, 3);
   });
+
+  test(
+    'a saved FIT can be retried after an offline upload without changing the ride',
+    () async {
+      final ride = File('${directory.path}/offline.fit');
+      final bytes = GpxToFitConverter.buildActivity([
+        for (var second = 0; second < 60; second++)
+          RecordMessage()
+            ..timestamp =
+                DateTime.utc(2026).millisecondsSinceEpoch + second * 1000
+            ..distance = second * 5.0
+            ..power = 175
+            ..cadence = 80,
+      ]).toBytes();
+      await ride.writeAsBytes(bytes);
+      final uploads = <http.Request>[];
+      Future<bool> upload() => http.runWithClient(
+        () => IntervalsService.uploadWorkout(
+          ride.path,
+          'Saved ride',
+          'Indoor ride',
+          riderId: 'primary',
+        ),
+        () => MockClient((request) async {
+          uploads.add(request);
+          if (uploads.length == 1) throw const SocketException('Offline');
+          return http.Response('{}', 201);
+        }),
+      );
+      expect(await upload(), isFalse);
+      expect(await ride.readAsBytes(), bytes);
+      expect(await upload(), isTrue);
+      expect(uploads, hasLength(2));
+      expect(uploads.last.url.path, '/api/v1/athlete/athlete/activities');
+      expect(uploads.last.headers['Authorization'], 'Bearer token');
+      expect(
+        latin1.decode(uploads.last.bodyBytes),
+        contains(latin1.decode(bytes)),
+      );
+      expect(await ride.readAsBytes(), bytes);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('intervals_scope', 'LIBRARY:READ');
+      expect(await IntervalsService.canUpload(riderId: 'primary'), isFalse);
+      expect(await upload(), isFalse);
+      expect(uploads, hasLength(2));
+    },
+  );
 
   test(
     'concurrent requests share a download and logout discards a late response',

@@ -343,7 +343,7 @@ class WorkoutSavedDialog extends StatelessWidget {
                     child: Text(
                       result.value
                           ? 'Uploaded to ${result.key}'
-                          : 'Could not upload to ${result.key}. Your saved file is safe.',
+                          : 'Could not upload to ${result.key}. Retry from Past rides when online.',
                     ),
                   ),
                 ],

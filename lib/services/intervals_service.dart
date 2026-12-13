@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io' show Platform, HttpServer, InternetAddress, ContentType, HttpRequest;
 import 'package:http/http.dart' as http;
 import 'intervals_library_cache.dart';
+import 'intervals_workout_converter.dart';
+import '../utils/workout/workout_storage.dart';
 import 'rider_profiles.dart';
 import 'package:flutter/material.dart';
 import '../widgets/workout_dialog.dart';
@@ -383,6 +386,18 @@ class IntervalsService {
     if (library == null) return [];
     final folders = await library.read();
     return identical(_libraryFor(prefs), library) ? folders : [];
+  }
+
+  /// Derive a graph from the local document only on a preview cache miss.
+  static Future<Uint8List?> workoutPreview(Map<String, dynamic> workout, {required String riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    final library = _libraryFor(prefs);
+    if (library == null) return null;
+    final bytes = await library.previews.get(workout, () async {
+      final zwo = IntervalsWorkoutConverter.convertEventToZwo(workout);
+      return zwo == null ? null : WorkoutStorage.renderWorkoutThumbnail(zwo);
+    });
+    return identical(_libraryFor(prefs), library) ? bytes : null;
   }
 
   /// Only the library picker refreshes folders, including workout documents.

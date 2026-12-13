@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -91,7 +92,9 @@ void main() {
         binding.defaultBinaryMessenger.setMockMethodCallHandler(
           pathChannel,
           // Exercise the in-memory fallback under the widget test's fake clock.
-          (call) async => call.method == 'getApplicationCacheDirectory'
+          (call) async =>
+              call.method == 'getApplicationCacheDirectory' ||
+                  call.method == 'getApplicationSupportDirectory'
               ? null
               : directory!.path,
         );
@@ -112,6 +115,7 @@ void main() {
         var valid = false;
         var requests = 0;
         var folderRequests = 0;
+        Completer<http.Response>? offline;
         await http.runWithClient(
           () async {
             await tester.pumpWidget(
@@ -175,6 +179,14 @@ void main() {
 
             await tap('Back to ride');
             valid = true;
+            // Real PNG rendering runs outside the widget test's fake clock.
+            final preview = await tester.runAsync(
+              () => IntervalsService.workoutPreview(
+                imported(true),
+                riderId: ride.riderId!,
+              ),
+            );
+            expect(preview, isNotNull);
             await importFromRoute();
             expect(selected, 1);
             expect(ride.segments, hasLength(2));
@@ -187,13 +199,72 @@ void main() {
             final after = await WorkoutStorage.getSavedWorkouts();
             final replacement = after.singleWhere((w) => w['name'] == name);
             expect(replacement['content'], isNot(stale));
+            expect(
+              await WorkoutStorage.getWorkoutThumbnail(name),
+              base64Encode(preview!),
+            );
             expect(after.length, before.length);
+            if (route == 'library') {
+              // Simulate a restart with an expired snapshot and no network
+              // response. Selecting the ride must not wait for the timeout.
+              binding.defaultBinaryMessenger.setMockMethodCallHandler(
+                pathChannel,
+                (_) async => directory!.path,
+              );
+              await tester.runAsync(() async {
+                IntervalsService.resetLibraryMemory();
+                await http.runWithClient(
+                  () => IntervalsService.getWorkoutFolders(),
+                  () => MockClient(
+                    (_) async => http.Response(
+                      jsonEncode([
+                        {
+                          'name': 'Saved folder',
+                          'children': [imported(true)],
+                        },
+                      ]),
+                      200,
+                    ),
+                  ),
+                );
+                final file = directory!
+                    .listSync()
+                    .whereType<File>()
+                    .singleWhere(
+                      (entry) =>
+                          entry.path.endsWith('.json') &&
+                          entry.path.contains('intervals-library-'),
+                    );
+                await file.setLastModified(
+                  DateTime.now().subtract(const Duration(days: 3)),
+                );
+                IntervalsService.resetLibraryMemory();
+                await IntervalsService.cachedWorkoutFolders(
+                  riderId: ride.riderId!,
+                );
+                await IntervalsService.workoutPreview(
+                  imported(true),
+                  riderId: ride.riderId!,
+                );
+              });
+              offline = Completer<http.Response>();
+              await tap('Choose a workout');
+              await tap('Intervals.icu Library');
+              expect(folderRequests, 3);
+              await tap('Saved folder');
+              await tap(name);
+              expect(selected, 2);
+              expect(ride.segments, hasLength(2));
+              offline!.completeError(const SocketException('Offline'));
+              await tester.pumpAndSettle();
+            }
             expect(tester.takeException(), isNull);
           },
           () => MockClient((request) async {
             requests++;
             if (request.url.path.endsWith('/folders')) {
               folderRequests++;
+              if (offline != null) return offline!.future;
               return http.Response(
                 jsonEncode([
                   {
