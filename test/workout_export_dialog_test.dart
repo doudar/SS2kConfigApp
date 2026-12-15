@@ -321,7 +321,7 @@ void main() {
       expect(find.text('Uploaded to Strava'), findsOneWidget);
       expect(
         find.text(
-          'Could not upload to Intervals.icu. Your saved file is safe.',
+          'Could not upload to Intervals.icu. Retry from Past rides when online.',
         ),
         findsOneWidget,
       );

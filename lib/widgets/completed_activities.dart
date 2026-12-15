@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../services/intervals_service.dart';
 import '../services/rider_profiles.dart';
 import '../utils/workout/ride_map.dart';
 import '../utils/workout/workout_fit_export.dart';
@@ -163,6 +164,7 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
 
     final prefs = await RiderPreferences.open(riderId: widget.workoutController.riderId);
     final isStravaConnected = await StravaService.canUpload(riderId: prefs.riderId);
+    final canUploadIntervals = await IntervalsService.canUpload(riderId: prefs.riderId);
     var uploadMap = isStravaConnected
         ? RideMapSettings.load(prefs.prefs, riderId: prefs.riderId)
         : const RideMapSettings();
@@ -210,6 +212,11 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
                 child: const Text('UPLOAD TO STRAVA'),
                 onPressed: () => Navigator.of(context).pop('strava'),
               ),
+            if (canUploadIntervals)
+              TextButton(
+                child: const Text('UPLOAD TO INTERVALS.ICU'),
+                onPressed: () => Navigator.of(context).pop('intervals'),
+              ),
             TextButton(
               child: const Text('SHARE'),
               onPressed: () => Navigator.of(context).pop('share'),
@@ -236,24 +243,32 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
           );
         }
       }
-    } else if (exportChoice == 'strava') {
+    } else if (exportChoice == 'strava' || exportChoice == 'intervals') {
+      if (widget.workoutController.riderId != prefs.riderId) return;
+      final intervals = exportChoice == 'intervals';
+      final destination = intervals ? 'Intervals.icu' : 'Strava';
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Uploading to Strava...'),
-            duration: Duration(seconds: 1),
+          SnackBar(
+            content: Text('Uploading to $destination...'),
+            duration: const Duration(seconds: 1),
           ),
         );
       }
 
       bool success;
       try {
-        success = await WorkoutFitExport.uploadSavedRide(
-          File(activity.filePath), uploadMap, (path) => StravaService.uploadActivity(
-            path, activity.name, 'Workout completed using SmartSpin2k', riderId: prefs.riderId,
-          ),
-          fallbackFtp: widget.workoutController.ftpValue,
-        );
+        const description = 'Workout completed using SmartSpin2k';
+        success = intervals
+            ? await IntervalsService.uploadWorkout(
+                activity.filePath, activity.name, description, riderId: prefs.riderId,
+              )
+            : await WorkoutFitExport.uploadSavedRide(
+                File(activity.filePath), uploadMap, (path) => StravaService.uploadActivity(
+                  path, activity.name, description, riderId: prefs.riderId,
+                ),
+                fallbackFtp: widget.workoutController.ftpValue,
+              );
       } catch (_) {
         success = false;
       }
@@ -263,8 +278,8 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
           SnackBar(
             content: Text(
               success
-                  ? 'Successfully uploaded to Strava'
-                  : 'Failed to upload to Strava',
+                  ? 'Successfully uploaded to $destination'
+                  : 'Failed to upload to $destination',
             ),
             backgroundColor: success ? Colors.green : Colors.red,
           ),

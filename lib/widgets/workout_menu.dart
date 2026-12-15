@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'workout_dialog.dart';
 import 'intervals_workout_folder_dialog.dart';
@@ -29,8 +30,6 @@ import 'ride_map_dialog.dart';
 /// hosting screen (`WorkoutScreen`) only supplies dependencies and reacts
 /// to workout load events via a single callback.
 class WorkoutMenu extends StatelessWidget {
-  static ({String rider, int connection, List<Map<String, dynamic>> folders})? _intervalsFoldersCache;
-
   const WorkoutMenu({
     super.key,
     required this.workoutController,
@@ -313,27 +312,27 @@ class WorkoutMenu extends StatelessWidget {
       await showDialog<Map<String, dynamic>>(
         context: context,
         builder: (dialogCtx) {
-          final cached = _intervalsFoldersCache;
-          List<Map<String, dynamic>> folders = cached != null && cached.rider == rider && cached.connection == connection ? cached.folders : [];
-          bool isLoading = folders.isEmpty;
+          List<Map<String, dynamic>> folders = [];
+          bool isLoading = true;
           String? error;
           bool started = false;
 
-          Future<void> loadFolders(StateSetter setState) async {
+          Future<void> loadFolders(StateSetter setState, {bool forceRefresh = false}) async {
+            if (!dialogCtx.mounted || !current()) return;
             setState(() {
               isLoading = true;
               error = null;
               started = true;
             });
             try {
-              final fetched = await IntervalsService.getWorkoutFolders(riderId: rider);
-              if (!current()) return;
-              if (fetched.isNotEmpty) {
-                _intervalsFoldersCache = (rider: rider, connection: connection, folders: fetched);
-                folders = fetched;
-              } else {
-                error = 'No Intervals.icu folders found';
+              if (!forceRefresh) {
+                final saved = await IntervalsService.cachedWorkoutFolders(riderId: rider);
+                if (!dialogCtx.mounted || !current()) return;
+                if (saved.isNotEmpty) setState(() => folders = saved);
               }
+              final fetched = await IntervalsService.getWorkoutFolders(riderId: rider, forceRefresh: forceRefresh);
+              if (!current()) return;
+              folders = fetched;
             } catch (e) {
               error = 'Error loading folders: $e';
             } finally {
@@ -348,7 +347,10 @@ class WorkoutMenu extends StatelessWidget {
           Future<Map<String, dynamic>?> pickWorkoutFromFolder(Map<String, dynamic> folder) {
             return showDialog<Map<String, dynamic>>(
               context: dialogCtx,
-              builder: (_) => IntervalsWorkoutFolderDialog(folder: folder, thumbnailBuilder: _buildIntervalsThumbnail),
+              builder: (_) => IntervalsWorkoutFolderDialog(
+                folder: folder,
+                thumbnailBuilder: (ctx, workout) => _buildIntervalsThumbnail(ctx, workout, rider),
+              ),
             );
           }
 
@@ -433,7 +435,7 @@ class WorkoutMenu extends StatelessWidget {
                     IconButton(
                       icon: const Icon(Icons.refresh),
                       tooltip: 'Refresh',
-                      onPressed: isLoading ? null : () => loadFolders(setState),
+                      onPressed: isLoading ? null : () => loadFolders(setState, forceRefresh: true),
                     ),
                   ],
                 ),
@@ -481,8 +483,8 @@ class WorkoutMenu extends StatelessWidget {
 
   Future<void> _saveIntervalsWorkoutToLibrary(Map<String, dynamic> workout, String zwoContent, String riderId) async {
     final workoutName = (workout['name'] ?? 'Intervals.icu Workout').toString();
-    final thumb = await _getOrGenerateIntervalsThumb(workout, riderId: riderId);
-    final thumbnailData = thumb ?? base64Encode(utf8.encode('placeholder'));
+    final thumb = await IntervalsService.workoutPreview(workout, riderId: riderId);
+    final thumbnailData = base64Encode(thumb ?? utf8.encode('placeholder'));
     await WorkoutStorage.saveOrUpdateWorkoutToLibrary(
       riderId: riderId,
       workoutContent: zwoContent,
@@ -491,9 +493,9 @@ class WorkoutMenu extends StatelessWidget {
     );
   }
 
-  Widget _buildIntervalsThumbnail(BuildContext context, Map<String, dynamic> workout) {
-    return FutureBuilder<String?>(
-      future: _getOrGenerateIntervalsThumb(workout),
+  Widget _buildIntervalsThumbnail(BuildContext context, Map<String, dynamic> workout, String riderId) {
+    return FutureBuilder<Uint8List?>(
+      future: IntervalsService.workoutPreview(workout, riderId: riderId),
       builder: (ctx, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return _intervalsThumbnailPlaceholder(context, isLoading: true);
@@ -504,7 +506,10 @@ class WorkoutMenu extends StatelessWidget {
         }
         return ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: Image.memory(base64Decode(data), width: 120, height: 70, fit: BoxFit.cover),
+          child: Image.memory(
+            data, width: 120, height: 70, fit: BoxFit.cover,
+            errorBuilder: (ctx, error, stack) => _intervalsThumbnailPlaceholder(ctx),
+          ),
         );
       },
     );
@@ -555,17 +560,6 @@ class WorkoutMenu extends StatelessWidget {
         onEnd: () {},
       ),
     );
-  }
-
-  String? _convertIntervalsWorkoutToZwo(Map<String, dynamic> workout) =>
-      IntervalsWorkoutConverter.convertEventToZwo(workout);
-
-  Future<String?> _getOrGenerateIntervalsThumb(Map<String, dynamic> workout, {String? riderId}) async {
-    final zwoContent = _convertIntervalsWorkoutToZwo(workout);
-    if (zwoContent == null) return null;
-
-    final workoutName = (workout['name'] ?? 'Intervals.icu Workout').toString();
-    return WorkoutStorage.getOrGenerateWorkoutThumbnail(workoutName: workoutName, workoutContent: zwoContent, riderId: riderId ?? workoutController.riderId);
   }
 
   /// Reuse the library's existing load/resume flows from the Arcade lobby.

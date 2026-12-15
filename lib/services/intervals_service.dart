@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:io' show Platform, HttpServer, InternetAddress, ContentType, HttpRequest;
 import 'package:http/http.dart' as http;
+import 'intervals_library_cache.dart';
+import 'intervals_workout_converter.dart';
+import '../utils/workout/workout_storage.dart';
 import 'rider_profiles.dart';
 import 'package:flutter/material.dart';
 import '../widgets/workout_dialog.dart';
@@ -53,6 +57,7 @@ class IntervalsService {
   }) async {
     final prefs = await RiderPreferences.open(riderId: riderId);
     if (!RiderProfiles.finishAuthorization('intervals', riderId, state)) return false;
+    final clearingLibrary = _forgetLibrary(prefs);
     final saved = await Future.wait([
       prefs.setString(_accessTokenKey, accessToken),
       for (final (key, value) in [
@@ -64,6 +69,7 @@ class IntervalsService {
       ])
         if (value == null) prefs.remove(key) else prefs.setString(key, value),
     ]);
+    await clearingLibrary;
     connectionChanges.value++;
     return saved.every((ok) => ok);
   }
@@ -72,6 +78,7 @@ class IntervalsService {
   static Future<void> clearTokens({String? riderId}) async {
     final prefs = await RiderPreferences.open(riderId: riderId);
     await Future.wait([
+      _forgetLibrary(prefs),
       RiderProfiles.cancelAuthorization('intervals', prefs),
       prefs.remove(_accessTokenKey),
       prefs.remove(_refreshTokenKey),
@@ -351,87 +358,66 @@ class IntervalsService {
     }
   }
 
-  // Get workout library (for browsing workouts)
-  static Future<List<Map<String, dynamic>>> getWorkoutLibrary() async {
-    try {
-      final tokens = await getStoredTokens();
-      if (tokens['accessToken'] == null) return [];
-      final accessToken = tokens['accessToken'];
-      final athleteId = tokens['athleteId'];
-      
-      if (athleteId == null) return [];
+  static final _libraries = <String, IntervalsLibraryCache>{};
 
-      // Use only the connected athlete id (no cross-athlete fallbacks)
-      var url = Uri.parse('$_baseUrl/athlete/$athleteId/folders');
-      debugPrint('Fetching workout library: $url');
-      var response = await http.get(
-        url,
-        headers: {
-          'Authorization': 'Bearer $accessToken',
-          'Accept': 'application/json',
-          'Content-Type': 'application/json',
-        },
-      );
-      debugPrint('Get workout library response status: ${response.statusCode}');
-      if (response.statusCode != 200) {
-        debugPrint('Workout library error body: ${response.body}');
-      }
+  @visibleForTesting
+  static void resetLibraryMemory() => _libraries.clear();
 
-
-      if (response.statusCode == 200) {
-        final decoded = json.decode(response.body);
-        if (decoded is List) {
-          // Cast to Map<String, dynamic>
-          return decoded.map<Map<String, dynamic>>((e) => Map<String, dynamic>.from(e as Map)).toList();
-        }
-      }
-      return [];
-    } catch (e) {
-      debugPrint('Error getting workout library from Intervals.icu: $e');
-      return [];
-    }
+  static IntervalsLibraryCache? _libraryFor(RiderPreferences prefs) {
+    final token = prefs.getString(_accessTokenKey);
+    final athlete = prefs.getString(_athleteIdKey);
+    if (token == null || token.isEmpty || athlete == null || athlete.isEmpty || athlete == '0') return null;
+    final library = IntervalsLibraryCache(prefs.riderId, athlete, token, prefs.getString(_scopeKey));
+    final existing = _libraries[prefs.riderId];
+    if (existing?.key == library.key) return existing;
+    return _libraries[prefs.riderId] = library;
   }
 
-  /// Fetch workout folders (hierarchical) for the connected athlete. Each
-  /// folder returned by Intervals.icu already contains its children list which
-  /// may include workouts (with `workout_doc` or `workout_file`) or nested
-  /// folders. We keep the structure so the UI can drill down.
-  static Future<List<Map<String, dynamic>>> getWorkoutFolders({String? riderId}) async {
-    try {
-      final tokens = await getStoredTokens(riderId: riderId);
-      if (tokens['accessToken'] == null) return [];
-      final accessToken = tokens['accessToken'];
-      final athleteId = tokens['athleteId'];
-      if (athleteId == null) return [];
+  static Future<void> _forgetLibrary(RiderPreferences prefs) async {
+    final library = _libraryFor(prefs);
+    _libraries.remove(prefs.riderId);
+    await library?.invalidate();
+  }
 
-      final url = Uri.parse('$_baseUrl/athlete/$athleteId/folders');
-      debugPrint('Fetching workout folders: $url');
-      final response = await http.get(
-        url,
-        headers: {
-          'Authorization': 'Bearer $accessToken',
-          'Accept': 'application/json',
-          'Content-Type': 'application/json',
-        },
-      );
-      debugPrint('Workout folders status: ${response.statusCode}');
-      if (response.statusCode != 200) {
-        debugPrint('Workout folders error body: ${response.body}');
-        return [];
-      }
+  /// The coach can use the last browsed library without polling for changes.
+  static Future<WorkoutFolders> cachedWorkoutFolders({required String riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    final library = _libraryFor(prefs);
+    if (library == null) return [];
+    final folders = await library.read();
+    return identical(_libraryFor(prefs), library) ? folders : [];
+  }
 
-      final decoded = json.decode(response.body);
-      if (decoded is List) {
-        return decoded
-            .whereType<Map>()
-            .map<Map<String, dynamic>>((e) => Map<String, dynamic>.from(e))
-            .toList();
-      }
-      return [];
-    } catch (e) {
-      debugPrint('Error fetching workout folders: $e');
-      return [];
-    }
+  /// Derive a graph from the local document only on a preview cache miss.
+  static Future<Uint8List?> workoutPreview(Map<String, dynamic> workout, {required String riderId}) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    final library = _libraryFor(prefs);
+    if (library == null) return null;
+    final bytes = await library.previews.get(workout, () async {
+      final zwo = IntervalsWorkoutConverter.convertEventToZwo(workout);
+      return zwo == null ? null : WorkoutStorage.renderWorkoutThumbnail(zwo);
+    });
+    return identical(_libraryFor(prefs), library) ? bytes : null;
+  }
+
+  /// Only the library picker refreshes folders, including workout documents.
+  static Future<WorkoutFolders> getWorkoutFolders({
+    String? riderId,
+    bool forceRefresh = false,
+  }) async {
+    final prefs = await RiderPreferences.open(riderId: riderId);
+    final library = _libraryFor(prefs);
+    if (library == null) return [];
+    final athlete = prefs.getString(_athleteIdKey);
+    final token = prefs.getString(_accessTokenKey);
+    final folders = await library.load(
+      forceRefresh: forceRefresh,
+      fetch: () => http.get(
+        Uri.parse('$_baseUrl/athlete/$athlete/folders'),
+        headers: {'Authorization': 'Bearer $token', 'Accept': 'application/json'},
+      ).timeout(const Duration(seconds: 15)),
+    );
+    return identical(_libraryFor(prefs), library) ? folders : [];
   }
 
   // Download a planned workout (event) in ZWO/MRC/ERG/FIT format using the official events download endpoint.
