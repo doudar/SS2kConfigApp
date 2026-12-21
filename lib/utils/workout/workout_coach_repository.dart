@@ -112,7 +112,7 @@ class WorkoutCoachRepository {
         account == '0')
       return;
     final cache = _cache(prefs, account)..remove('attemptAt');
-    await prefs.setString('workout_coach_remote_$account', jsonEncode(cache));
+    await prefs.setString('${IntervalsService.coachCachePrefix}$account', jsonEncode(cache));
   }
 
   static Future<CoachData> load(
@@ -125,6 +125,8 @@ class WorkoutCoachRepository {
       riderId: prefs.riderId,
     );
     final hasToken = tokens['accessToken']?.isNotEmpty ?? false;
+    // Riders who disconnected in an older version still have these copies.
+    if (!hasToken) await IntervalsService.clearCopiedData(prefs);
     final athlete = tokens['athleteId'];
     final connected =
         hasToken && athlete != null && athlete.isNotEmpty && athlete != '0';
@@ -291,7 +293,7 @@ class WorkoutCoachRepository {
   static Map<String, dynamic> _cache(RiderPreferences prefs, String account) {
     try {
       return Map<String, dynamic>.from(
-        jsonDecode(prefs.getString('workout_coach_remote_$account') ?? '{}'),
+        jsonDecode(prefs.getString('${IntervalsService.coachCachePrefix}$account') ?? '{}'),
       );
     } catch (_) {
       return {};
@@ -457,7 +459,7 @@ class WorkoutCoachRepository {
       cache.remove('powerProfile');
       cache.remove('powerProfileAt');
     }
-    await prefs.setString('workout_coach_remote_$account', jsonEncode(cache));
+    await prefs.setString('${IntervalsService.coachCachePrefix}$account', jsonEncode(cache));
   }
 }
 
