@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:fit_tool/fit_tool.dart' show RecordMessage;
@@ -7,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/services/intervals_service.dart';
+import 'package:ss2kconfigapp/services/rider_profiles.dart';
 import 'package:ss2kconfigapp/utils/workout/coach_power_profile.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
@@ -480,4 +482,82 @@ void main() {
       expect(cache.containsKey('wellness'), isFalse);
     },
   );
+
+  group('Disconnecting Intervals.icu', () {
+    const other = 'other-rider';
+    final copied = jsonEncode({
+      'historyAt': DateTime.now().toIso8601String(),
+      'history': [
+        {'id': 'intervals:1', 'start': '2026-01-01T10:00:00', 'seconds': 3600},
+      ],
+      'wellnessAt': DateTime.now().toIso8601String(),
+      'wellness': [
+        {'id': '2026-01-01', 'ctl': 46, 'atl': 50, 'fatigue': 4},
+      ],
+    });
+    String keyFor(String rider, String name) =>
+        RiderProfiles.keyFor(rider, name);
+    Map<String, Object> connection(String rider) => {
+      keyFor(rider, 'intervals_access_token'): 'token-$rider',
+      keyFor(rider, 'intervals_athlete_id'): 'athlete',
+      keyFor(rider, 'workout_coach_remote_athlete'): copied,
+      keyFor(rider, 'workout_coach_remote_earlier-athlete'): copied,
+      keyFor(rider, 'coach_calendar_week_athlete'): '{}',
+      keyFor(rider, 'workout_coach_goal'): 'ftp',
+      keyFor(rider, 'saved_workouts'): '[]',
+    };
+
+    for (final (rider, kept) in [
+      (RiderProfiles.primary, other),
+      (other, RiderProfiles.primary),
+    ]) {
+      test('clears only the copied data of $rider', () async {
+        SharedPreferences.setMockInitialValues({
+          ...connection(rider),
+          ...connection(kept),
+        });
+        final ride = File('${temp.path}/workouts/recorded.fit');
+        await ride.create(recursive: true);
+        await IntervalsService.clearTokens(riderId: rider);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getKeys(), {
+          keyFor(rider, 'workout_coach_goal'),
+          keyFor(rider, 'saved_workouts'),
+          ...connection(kept).keys,
+        });
+        expect(ride.existsSync(), isTrue);
+      });
+    }
+
+    test('a sync in flight cannot restore the copied data', () async {
+      SharedPreferences.setMockInitialValues(
+        connection(RiderProfiles.primary),
+      );
+      final requested = Completer<void>();
+      final respond = Completer<void>();
+      WorkoutCoachRepository.createClient = () => MockClient((_) async {
+        if (!requested.isCompleted) requested.complete();
+        await respond.future;
+        return http.Response('[]', 200);
+      });
+      final sync = WorkoutCoachRepository.load(200, refreshRemote: true);
+      await requested.future;
+      await IntervalsService.clearTokens();
+      respond.complete();
+      await sync;
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getKeys(), {'workout_coach_goal', 'saved_workouts'});
+    });
+
+    test('data left by an earlier disconnect is removed on load', () async {
+      SharedPreferences.setMockInitialValues({
+        'workout_coach_remote_athlete': copied,
+        'coach_calendar_week_athlete': '{}',
+        'workout_coach_goal': 'ftp',
+      });
+      await WorkoutCoachRepository.load(200);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getKeys(), {'workout_coach_goal'});
+    });
+  });
 }

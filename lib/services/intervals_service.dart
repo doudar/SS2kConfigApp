@@ -74,7 +74,24 @@ class IntervalsService {
     return saved.every((ok) => ok);
   }
 
-  // Clear stored tokens
+  /// Account-scoped copies of rider data. The athlete id follows each prefix.
+  static const coachCachePrefix = 'workout_coach_remote_';
+  static const calendarCachePrefix = 'coach_calendar_week_';
+
+  /// Remove activity, wellness, power and calendar data copied for this rider,
+  /// including snapshots left by an account they used earlier.
+  static Future<void> clearCopiedData(RiderPreferences prefs) async {
+    final copies = [
+      for (final prefix in [coachCachePrefix, calendarCachePrefix])
+        prefs.key(prefix),
+    ];
+    await Future.wait([
+      for (final key in prefs.prefs.getKeys().toList())
+        if (copies.any(key.startsWith)) prefs.prefs.remove(key),
+    ]);
+  }
+
+  // Disconnect: forget the authorization and everything copied with it.
   static Future<void> clearTokens({String? riderId}) async {
     final prefs = await RiderPreferences.open(riderId: riderId);
     await Future.wait([
@@ -86,6 +103,7 @@ class IntervalsService {
       prefs.remove(_athleteIdKey),
       prefs.remove(_tokenTypeKey),
       prefs.remove(_scopeKey),
+      clearCopiedData(prefs),
     ]);
     connectionChanges.value++;
   }
