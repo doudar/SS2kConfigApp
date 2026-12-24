@@ -238,12 +238,96 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('a blank password is never written', (tester) async {
+  testWidgets('a blank password keeps the saved one for the same network', (
+    tester,
+  ) async {
+    await host(tester, WifiCredentialsForm(device: device));
+    expect(find.textContaining('Leave blank to keep'), findsOneWidget);
+    await tap(tester, 'Save to SmartSpin2k');
+    expect(getCommands(), [reference(ssidVname), reference(saveVname)]);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Saved'), findsOneWidget);
+  });
+
+  testWidgets('a new network needs a password', (tester) async {
+    await host(tester, WifiCredentialsForm(device: device));
+    await tester.enterText(find.byType(TextField).first, 'New network');
+    await tester.pump();
+    expect(find.textContaining('Required for a new network.'), findsOneWidget);
+    for (final submit in [
+      () => tap(tester, 'Save to SmartSpin2k'),
+      () => tester.testTextInput.receiveAction(TextInputAction.done),
+    ]) {
+      await tester.showKeyboard(find.byType(TextField).last);
+      await submit();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Enter the password for this network.'),
+        findsOneWidget,
+      );
+      expect(data.writes, isEmpty);
+      expect(find.text('Saved'), findsNothing);
+      expect(setting(ssidVname)['value'], 'Original network');
+    }
+
+    await tester.enterText(find.byType(TextField).last, 'New password');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter the password'), findsNothing);
+    await tap(tester, 'Save to SmartSpin2k');
+    expect(getCommands(), [
+      reference(ssidVname),
+      reference(passwordVname),
+      reference(saveVname),
+    ]);
+    await tap(tester, 'Later');
+  });
+
+  testWidgets('restoring the original name allows a blank password again', (
+    tester,
+  ) async {
     await host(tester, WifiCredentialsForm(device: device));
     await tester.enterText(find.byType(TextField).first, 'New network');
     await tap(tester, 'Save to SmartSpin2k');
+    await tester.enterText(find.byType(TextField).first, ' Original network ');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter the password'), findsNothing);
+    await tap(tester, 'Save to SmartSpin2k');
+    expect(getCommands(), [reference(ssidVname), reference(saveVname)]);
+  });
+
+  testWidgets('clearing the network name needs no password', (tester) async {
+    await host(tester, WifiCredentialsForm(device: device));
+    await tester.enterText(find.byType(TextField).first, '');
+    await tap(tester, 'Save to SmartSpin2k');
     expect(getCommands(), [reference(ssidVname), reference(saveVname)]);
     await tap(tester, 'Later');
+  });
+
+  testWidgets('a first network needs a password when none is on record', (
+    tester,
+  ) async {
+    setting(ssidVname)['value'] = null;
+    await host(tester, WifiCredentialsForm(device: device));
+    await tester.enterText(find.byType(TextField).first, 'New network');
+    await tap(tester, 'Save to SmartSpin2k');
+    expect(data.writes, isEmpty);
+  });
+
+  testWidgets('a half-finished save still needs the password on retry', (
+    tester,
+  ) async {
+    data.failReference = reference(passwordVname);
+    await host(tester, WifiCredentialsForm(device: device));
+    await tester.enterText(find.byType(TextField).first, 'New network');
+    await tester.enterText(find.byType(TextField).last, 'New password');
+    await tap(tester, 'Save to SmartSpin2k');
+    // The device echoes the name although the password never arrived.
+    setting(ssidVname)['value'] = 'New network';
+    data.writes.clear();
+    data.failReference = null;
+    await tester.enterText(find.byType(TextField).last, '');
+    await tap(tester, 'Save to SmartSpin2k');
+    expect(data.writes, isEmpty);
   });
 
   testWidgets('a device update does not clear a password being typed', (
