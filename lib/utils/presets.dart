@@ -19,6 +19,28 @@ import './file_export.dart';
 import '../widgets/settings_backup_name_dialog.dart';
 
 class PresetManager {
+  /// Removes Wi-Fi details from copies saved by earlier app versions, which
+  /// stored them in plain text. Runs at startup and rewrites only the copies
+  /// that still hold them.
+  static Future<void> removeSavedWifiCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    // Go by key, not by `backups_list`, so an unlisted copy is cleaned too.
+    for (final key in prefs.getKeys().where((k) => k.startsWith('backup_'))) {
+      try {
+        final settings = jsonDecode(prefs.getString(key) ?? '');
+        if (settings is! List) continue;
+        final kept = settings
+            .where((item) => item is! Map || !isWifiCredential(item['vName']))
+            .toList();
+        if (kept.length == settings.length) continue;
+        await prefs.setString(key, jsonEncode(kept));
+      } catch (e) {
+        // Leave an unreadable copy alone and carry on with the others.
+        debugPrint('Could not check a saved settings copy: ${e.runtimeType}');
+      }
+    }
+  }
+
   static Future<bool> savePreset(
     BuildContext context,
     DeviceData deviceData,
@@ -35,7 +57,9 @@ class PresetManager {
       // Filter out non-encodable objects like SettingType enum and only save vName/value
       List<Map<String, dynamic>> saveableData = [];
       for (var item in settings ?? deviceData.customCharacteristic) {
-        if (item.containsKey('vName') && item.containsKey('value')) {
+        if (item.containsKey('vName') &&
+            item.containsKey('value') &&
+            !isWifiCredential(item['vName'])) {
           saveableData.add({'vName': item['vName'], 'value': item['value']});
         }
       }
@@ -156,7 +180,7 @@ class PresetManager {
           return AlertDialog(
             title: Text('Load “$selectedPreset”?'),
             content: Text(
-              'This will replace the settings on your SmartSpin2k with this saved copy, including any saved Wi-Fi details.\n\nSave a copy of your current settings first if you want to keep them.',
+              'This will replace the settings on your SmartSpin2k with this saved copy. Your current Wi-Fi name and password will stay the same.\n\nSave a copy of your current settings first if you want to keep them.',
             ),
             scrollable: true,
             actions: <Widget>[
@@ -195,7 +219,8 @@ class PresetManager {
       for (var loadedItem in loadedSettings) {
         if (loadedItem is Map &&
             loadedItem.containsKey("vName") &&
-            loadedItem.containsKey("value")) {
+            loadedItem.containsKey("value") &&
+            !isWifiCredential(loadedItem["vName"])) {
           // Find matching item in current configuration
           try {
             var matchingItems = deviceData.customCharacteristic.where(
@@ -503,7 +528,7 @@ class PresetManager {
           builder: (_) => SettingsBackupNameDialog(
             title: 'Save a copy',
             description:
-                'Save your current SmartSpin2k settings, including Wi-Fi details, in this app. Use “Load saved settings” to restore them later.',
+                'Save your current SmartSpin2k settings in this app. Use “Load saved settings” to restore them later.\n\nYour Wi-Fi name and password are left out.',
             actionLabel: 'Save copy',
             existingNames: existingPresets,
           ),

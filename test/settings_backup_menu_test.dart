@@ -318,8 +318,7 @@ void main() {
       expect(prefs.getString('backup_My bike'), 'original saved copy');
       final saved = jsonDecode(prefs.getString('backup_Second bike')!) as List;
       expect(saved.first['value'], 'imported');
-      expect(saved[1]['value'], 'current network');
-      expect(saved[2]['value'], 'current password');
+      expect(saved.map((item) => item['vName']), ['testSetting']);
       expect(data.writes, 0);
     },
   );
@@ -345,6 +344,78 @@ void main() {
     expect(data.writes, 1);
     expect(data.customCharacteristic.first['value'], 'imported');
     expect(data.customCharacteristic.last['value'], 'current password');
+  });
+
+  testWidgets('saved copies leave out Wi-Fi details', (tester) async {
+    await host(tester);
+    await tap(tester, 'Save a copy');
+    expect(
+      find.textContaining('Your Wi-Fi name and password are left out.'),
+      findsOneWidget,
+    );
+    await tester.enterText(find.byType(TextField), 'My bike');
+    await tap(tester, 'Save copy');
+    final prefs = await SharedPreferences.getInstance();
+    expect(jsonDecode(prefs.getString('backup_My bike')!), [
+      {'vName': 'testSetting', 'value': 'original'},
+    ]);
+    for (final key in prefs.getKeys()) {
+      expect('${prefs.get(key)}', isNot(contains('current password')));
+      expect('${prefs.get(key)}', isNot(contains('current network')));
+    }
+  });
+
+  testWidgets(
+    'loading a copy that holds Wi-Fi details keeps the current ones',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'backups_list': ['Old copy'],
+        'backup_Old copy': jsonEncode([
+          {'vName': 'testSetting', 'value': 'saved'},
+          {'vName': ssidVname, 'value': 'old network'},
+          {'vName': passwordVname, 'value': 'old password'},
+        ]),
+      });
+      await host(
+        tester,
+        action: (context) => PresetManager.loadPreset(context, data, device),
+      );
+      await tap(tester, 'Old copy');
+      await tap(tester, 'Load onto SmartSpin2k');
+      expect(data.customCharacteristic.map((item) => item['value']), [
+        'saved',
+        'current network',
+        'current password',
+      ]);
+    },
+  );
+
+  test('startup cleanup strips Wi-Fi details from existing copies', () async {
+    final clean = jsonEncode([
+      {'vName': 'testSetting', 'value': 'clean'},
+    ]);
+    SharedPreferences.setMockInitialValues({
+      'backups_list': ['Old', 'Broken', 'Clean'],
+      'backup_Broken': 'not json',
+      'backup_Clean': clean,
+      'backup_Number': 7,
+      for (final name in ['Old', 'Unlisted'])
+        'backup_$name': jsonEncode([
+          {'vName': 'testSetting', 'value': 'saved'},
+          {'vName': ssidVname, 'value': 'old network'},
+          {'vName': passwordVname, 'value': 'old password'},
+        ]),
+    });
+    await PresetManager.removeSavedWifiCredentials();
+    final prefs = await SharedPreferences.getInstance();
+    for (final name in ['Old', 'Unlisted']) {
+      expect(jsonDecode(prefs.getString('backup_$name')!), [
+        {'vName': 'testSetting', 'value': 'saved'},
+      ]);
+    }
+    expect(prefs.getString('backup_Clean'), clean);
+    expect(prefs.getString('backup_Broken'), 'not json');
+    expect(prefs.getStringList('backups_list'), ['Old', 'Broken', 'Clean']);
   });
 
   testWidgets('invalid imports never save a copy or change the device', (
