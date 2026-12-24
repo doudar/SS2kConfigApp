@@ -84,51 +84,56 @@ class _WorkoutMetricRowState extends State<WorkoutMetricRow> {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final short = MediaQuery.sizeOf(context).height < 500;
+                final screenHeight = MediaQuery.sizeOf(context).height;
+                final short = screenHeight < 500;
+                // A third row would squeeze the graph on shorter phones.
+                final maxRows = short
+                    ? 1
+                    : (screenHeight < _threeRowMinHeight ? 2 : 3);
                 final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-                final measure = TextPainter(
-                  text: TextSpan(
-                    text: '32767',
-                    style: DefaultTextStyle.of(
-                      context,
-                    ).style.copyWith(fontSize: 28, fontWeight: FontWeight.w800),
-                  ),
-                  textDirection: TextDirection.ltr,
-                  textScaler: MediaQuery.textScalerOf(context),
-                )..layout();
-                final minWidth = max(
-                  100.0 * max(1.0, scale),
-                  measure.width + 20,
-                );
-                measure.dispose();
+                final minWidth = _minimumColumnWidth(context, metrics);
                 final columns = max(
                   1,
                   (constraints.maxWidth / minWidth).floor(),
                 );
-                final rows = short
-                    ? 1
-                    : max(1, min(2, (metrics.length / columns).ceil()));
+                final rows = max(
+                  1,
+                  min(maxRows, (metrics.length / columns).ceil()),
+                );
                 final count = max(1, (metrics.length / rows).ceil());
                 final width = max(constraints.maxWidth, count * minWidth);
-                return Scrollbar(
-                  controller: _scrollController,
-                  thumbVisibility: true,
-                  child: SingleChildScrollView(
+                final overflows = width > constraints.maxWidth;
+                final tileHeight = short ? 66.0 : (rows == 3 ? 70.0 : 76.0);
+                // Scrollbars inset themselves by the screen's safe area. This card
+                // is mid-screen, so that would draw the bar across the values.
+                return MediaQuery.removePadding(
+                  context: context,
+                  removeLeft: true,
+                  removeTop: true,
+                  removeRight: true,
+                  removeBottom: true,
+                  child: Scrollbar(
                     controller: _scrollController,
-                    scrollDirection: Axis.horizontal,
-                    child: SizedBox(
-                      width: width,
-                      child: Wrap(
-                        children: [
-                          for (var i = 0; i < metrics.length; i++)
-                            ClassicMetricValue(
-                              key: ValueKey(metrics[i].label),
-                              metric: metrics[i],
-                              width: width / count,
-                              height: (short ? 66.0 : 76.0) * max(1.0, scale),
-                              divider: i % count != 0,
-                            ),
-                        ],
+                    thumbVisibility: true,
+                    child: SingleChildScrollView(
+                      controller: _scrollController,
+                      scrollDirection: Axis.horizontal,
+                      // Keeps the bar clear of the units.
+                      padding: EdgeInsets.only(bottom: overflows ? 10 : 0),
+                      child: SizedBox(
+                        width: width,
+                        child: Wrap(
+                          children: [
+                            for (var i = 0; i < metrics.length; i++)
+                              ClassicMetricValue(
+                                key: ValueKey(metrics[i].label),
+                                metric: metrics[i],
+                                width: width / count,
+                                height: tileHeight * max(1.0, scale),
+                                divider: i % count != 0,
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -147,6 +152,54 @@ class _WorkoutMetricRowState extends State<WorkoutMetricRow> {
   }
 }
 
+const _threeRowMinHeight = 840.0;
+const _clockLabels = {'Elapsed Time', 'Next Block', 'Remaining Time'};
+const _primaryLabels = {'Power', 'Target'};
+const _tilePadding = EdgeInsets.symmetric(horizontal: 8, vertical: 6);
+const _labelStyle = TextStyle(fontSize: 10, color: WorkoutVisuals.muted);
+
+TextStyle _valueStyle(String label) {
+  final primary = _primaryLabels.contains(label);
+  return TextStyle(
+    fontSize: primary ? 28 : (_clockLabels.contains(label) ? 16 : 22),
+    height: 1,
+    fontWeight: primary ? FontWeight.w800 : FontWeight.w500,
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
+}
+
+/// Sized from typical values, not live ones, so columns never shift mid-ride.
+/// Rarer, longer values scale down inside their tile.
+double _minimumColumnWidth(BuildContext context, List<WorkoutMetric> metrics) {
+  final base = DefaultTextStyle.of(context).style;
+  final bold = MediaQuery.boldTextOf(context);
+  final painter = TextPainter(
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+  );
+  double measure(String text, TextStyle style) {
+    painter.text = TextSpan(
+      text: text,
+      style: base
+          .merge(style)
+          .copyWith(fontWeight: bold ? FontWeight.bold : null),
+    );
+    painter.layout();
+    return painter.width;
+  }
+
+  var widest = 0.0;
+  for (final WorkoutMetric(:label) in metrics) {
+    final sample = _clockLabels.contains(label)
+        ? '00:00:00'
+        : (_primaryLabels.contains(label) ? '0000' : '00.00');
+    widest = max(widest, measure(label, _labelStyle));
+    widest = max(widest, measure(sample, _valueStyle(label)));
+  }
+  painter.dispose();
+  return widest.ceilToDouble() + _tilePadding.horizontal;
+}
+
 /// The Classic live bar shares one surface; summary cards stay unchanged.
 class ClassicMetricValue extends StatelessWidget {
   const ClassicMetricValue({
@@ -163,19 +216,13 @@ class ClassicMetricValue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final primary = metric.label == 'Power' || metric.label == 'Target';
-    final clock = {
-      'Elapsed Time',
-      'Next Block',
-      'Remaining Time',
-    }.contains(metric.label);
     return Semantics(
       label: '${metric.label}: ${metric.value} ${metric.unit ?? ''}',
       excludeSemantics: true,
       child: Container(
         width: width,
         height: height,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: _tilePadding,
         foregroundDecoration: BoxDecoration(
           border: divider
               ? const Border(left: BorderSide(color: Colors.white10))
@@ -184,30 +231,28 @@ class ClassicMetricValue extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(
-              metric.label,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 10, color: WorkoutVisuals.muted),
-            ),
+            Text(metric.label, textAlign: TextAlign.center, style: _labelStyle),
             const SizedBox(height: 4),
             Expanded(
               child: Center(
-                child: Text(
-                  metric.value,
-                  key: ValueKey('metric-value-${metric.label}'),
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: primary ? 28 : (clock ? 16 : 22),
-                    height: 1,
-                    fontWeight: primary ? FontWeight.w800 : FontWeight.w500,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: switch (metric.label) {
-                      'Power' => WorkoutVisuals.power,
-                      'Cadence' => WorkoutVisuals.cadence,
-                      'Heart Rate' => WorkoutVisuals.heartRate,
-                      'Target' => WorkoutVisuals.gold,
-                      _ => clock ? WorkoutVisuals.muted : Colors.white,
-                    },
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    metric.value,
+                    key: ValueKey('metric-value-${metric.label}'),
+                    maxLines: 1,
+                    style: _valueStyle(metric.label).copyWith(
+                      color: switch (metric.label) {
+                        'Power' => WorkoutVisuals.power,
+                        'Cadence' => WorkoutVisuals.cadence,
+                        'Heart Rate' => WorkoutVisuals.heartRate,
+                        'Target' => WorkoutVisuals.gold,
+                        _ =>
+                          _clockLabels.contains(metric.label)
+                              ? WorkoutVisuals.muted
+                              : Colors.white,
+                      },
+                    ),
                   ),
                 ),
               ),
