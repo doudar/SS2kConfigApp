@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ss2kconfigapp/utils/constants.dart';
 import 'package:ss2kconfigapp/utils/device_data.dart';
+import 'package:ss2kconfigapp/utils/settings_snapshot_protocol.dart';
 import 'package:ss2kconfigapp/widgets/bool_card.dart';
 import 'package:ss2kconfigapp/widgets/onboarding/wifi_credentials_form.dart';
 import 'package:ss2kconfigapp/widgets/plain_text_card.dart';
@@ -40,7 +43,7 @@ void main() {
   setUp(() {
     data = _DeviceData()..configAppCompatibleFirmware = true;
     setting(ssidVname)['value'] = 'Original network';
-    setting(passwordVname)['value'] = 'Original password';
+    setting(passwordVname)['value'] = '';
     setting(autoUpdateVname)['value'] = 'true';
     DeviceDataManager.updateDataForDevice(device, data);
   });
@@ -227,10 +230,62 @@ void main() {
       reference(saveVname),
     ]);
     expect(find.byType(AlertDialog), findsOneWidget);
+    expect(setting(ssidVname)['value'], 'New network');
+    expect(setting(passwordVname)['value'], isEmpty);
     await tap(tester, 'Later');
     expect(find.text('Saved'), findsOneWidget);
     await tap(tester, 'Save to SmartSpin2k');
     expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('a blank password is never written', (tester) async {
+    await host(tester, WifiCredentialsForm(device: device));
+    await tester.enterText(find.byType(TextField).first, 'New network');
+    await tap(tester, 'Save to SmartSpin2k');
+    expect(getCommands(), [reference(ssidVname), reference(saveVname)]);
+    await tap(tester, 'Later');
+  });
+
+  testWidgets('a device update does not clear a password being typed', (
+    tester,
+  ) async {
+    await host(tester, WifiCredentialsForm(device: device));
+    await tester.enterText(find.byType(TextField).last, 'Half typed');
+    data.debugDecodeCustomValue([0x80, reference(passwordVname)]);
+    await tester.pumpAndSettle();
+    expect(find.text('Half typed'), findsOneWidget);
+  });
+
+  test('a password returned by older firmware is not kept', () {
+    data.debugDecodeCustomValue([
+      0x80,
+      reference(passwordVname),
+      ...utf8.encode('device password'),
+    ]);
+    expect(setting(passwordVname)['value'], isEmpty);
+
+    final snapshot = utf8.encode(
+      jsonEncode({'ssid': 'Device network', 'password': 'device password'}),
+    );
+    data.debugDecodeCustomValue([
+      0x80,
+      settingsSnapshotReference,
+      settingsSnapshotVersion,
+      0,
+      0,
+      1,
+      0,
+      ...snapshot,
+    ]);
+    expect(setting(ssidVname)['value'], 'Device network');
+    expect(setting(passwordVname)['value'], isEmpty);
+  });
+
+  test('loading settings onto the device never writes the password', () async {
+    await data.saveAllSettings(device);
+    expect(getCommands(), contains(reference(ssidVname)));
+    expect(getCommands(), contains(reference(saveVname)));
+    expect(getCommands(), isNot(contains(reference(passwordVname))));
   });
 
   testWidgets('wizard does not claim success when password write fails', (

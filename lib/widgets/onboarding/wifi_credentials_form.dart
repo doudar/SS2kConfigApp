@@ -26,7 +26,7 @@ class _WifiCredentialsFormState extends State<WifiCredentialsForm> {
   bool _saved = false;
   bool _saving = false;
   String? _savedSsid;
-  String? _savedPassword;
+  String _savedPassword = '';
   StreamSubscription<CharacteristicChangeEvent>? _sub;
 
   @override
@@ -36,22 +36,16 @@ class _WifiCredentialsFormState extends State<WifiCredentialsForm> {
 
     // Pre-fill from any already-loaded BLE data.
     final ssidMap = _charFor(ssidVname);
-    final pwMap = _charFor(passwordVname);
     _ssidController.text = ssidMap?['value'] as String? ?? '';
-    _passwordController.text = pwMap?['value'] as String? ?? '';
 
-    // Refresh fields if the device sends updated values.
+    // Refresh the name if the device sends an updated value. The password is
+    // never read back, so its field only holds what the user types here.
     _sub = _bleData.characteristicChanges
-        .where((e) => e.vName == ssidVname || e.vName == passwordVname)
+        .where((e) => e.vName == ssidVname)
         .listen((e) {
           if (!mounted || _saving) return;
-          if (e.vName == ssidVname) {
-            final v = _charFor(ssidVname)?['value'] as String? ?? '';
-            if (_ssidController.text != v) _ssidController.text = v;
-          } else {
-            final v = _charFor(passwordVname)?['value'] as String? ?? '';
-            if (_passwordController.text != v) _passwordController.text = v;
-          }
+          final v = _charFor(ssidVname)?['value'] as String? ?? '';
+          if (_ssidController.text != v) _ssidController.text = v;
         });
   }
 
@@ -84,7 +78,6 @@ class _WifiCredentialsFormState extends State<WifiCredentialsForm> {
     final ssid = _ssidController.text.trim();
     final password = _passwordController.text;
     _savedSsid ??= ssidMap['value'] as String? ?? '';
-    _savedPassword ??= pwMap['value'] as String? ?? '';
     setState(() => _saving = true);
     final saved = await saveNetworkSettings(
       context: context,
@@ -92,9 +85,12 @@ class _WifiCredentialsFormState extends State<WifiCredentialsForm> {
       device: widget.device,
       settings: [
         {...ssidMap, 'value': ssid},
-        {...pwMap, 'value': password},
+        // Older firmware erases the stored password on an empty write.
+        if (password.isNotEmpty) {...pwMap, 'value': password},
       ],
-      changed: ssid != _savedSsid || password != _savedPassword,
+      changed:
+          ssid != _savedSsid ||
+          (password.isNotEmpty && password != _savedPassword),
     );
     if (!mounted) return;
     setState(() {
@@ -102,7 +98,7 @@ class _WifiCredentialsFormState extends State<WifiCredentialsForm> {
       _saved = saved;
       if (saved) {
         _savedSsid = ssid;
-        _savedPassword = password;
+        if (password.isNotEmpty) _savedPassword = password;
       }
     });
   }
@@ -133,6 +129,8 @@ class _WifiCredentialsFormState extends State<WifiCredentialsForm> {
           obscureText: !_passwordVisible,
           decoration: InputDecoration(
             labelText: 'Password',
+            helperText: 'Leave blank to keep the password already saved.',
+            helperMaxLines: 2,
             border: const OutlineInputBorder(),
             suffixIcon: IconButton(
               tooltip: _passwordVisible ? 'Hide password' : 'Show password',

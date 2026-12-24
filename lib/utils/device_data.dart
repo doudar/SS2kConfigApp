@@ -3563,6 +3563,9 @@ class DeviceData {
   Future saveAllSettings(BluetoothDevice device) async {
     if (this.isSimulated) return;
     for (var c in this.customCharacteristic) {
+      // The app never holds the stored password, and an empty write erases it
+      // on firmware older than 26.11.18.
+      if (c["vName"] == passwordVname) continue;
       if (c["isSetting"] == true) await writeToSS2k(device, c);
     }
     await writeCommand(device, saveVname);
@@ -4641,6 +4644,12 @@ class DeviceData {
     device.cancelWhenDisconnected(_notifySubscription!);
   }
 
+  @visibleForTesting
+  void debugDecodeCustomValue(List<int> value) {
+    _ensureCachedMap();
+    _decodeCustomValue(value);
+  }
+
   void _decodeCustomValue(List<int> value) {
     try {
       if (value.isEmpty) return;
@@ -4823,8 +4832,11 @@ class DeviceData {
                 for (int i = 0; i < length - 2; i++) {
                   subT[i] = t[i + 2];
                 }
+                // Older firmware returns the stored WiFi password. Never keep it.
                 // Use allowMalformed to prevent crashes on split multibyte characters
-                c["value"] = utf8.decode(subT, allowMalformed: true);
+                c["value"] = c["vName"] == passwordVname
+                    ? ''
+                    : utf8.decode(subT, allowMalformed: true);
 
                 // Push to log stream immediately after decoding
                 if (c["vName"] == BLE_logStreamVname) {
@@ -4919,7 +4931,10 @@ class DeviceData {
       final characteristic = _cachedCharacteristicMap?[entry.key];
       if (characteristic == null) continue;
 
-      characteristic['value'] = entry.value.toString();
+      // Older firmware includes the stored WiFi password. Never keep it.
+      characteristic['value'] = characteristic['vName'] == passwordVname
+          ? ''
+          : entry.value.toString();
       if (characteristic['vName'] == fwVname) {
         _recordFirmwareVersion(characteristic['value']);
       }

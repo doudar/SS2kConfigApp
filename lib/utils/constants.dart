@@ -105,6 +105,11 @@ final String BLE_logStreamVname = "BLE_BLELogging";
 final String gearPresetVname = "BLE_gearPreset";
 final String gearTeethVname = "BLE_gearTeeth";
 
+/// Wi-Fi details stay on the SmartSpin2k: saved copies and exported files leave
+/// them out, and loading a copy never changes them.
+bool isWifiCredential(Object? vName) =>
+    vName == ssidVname || vName == passwordVname;
+
 /// Returns a deep copy of the characteristic framework so each DeviceData
 /// instance gets its own independent mutable state.
 List<Map<String, dynamic>> createCustomCharacteristicFramework() {
