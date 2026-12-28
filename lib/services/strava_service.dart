@@ -12,7 +12,12 @@ import '../config/env.dart';
 class StravaService {
   /// Signals completed login/logout, including asynchronous mobile callbacks.
   static final connectionChanges = ValueNotifier<int>(0);
-  static const String _baseUrl = 'https://www.strava.com/api/v3';
+
+  // Strava postponed the January 2027 rollout. Keep the dedicated API host
+  // opt-in until Strava confirms availability. OAuth stays on www.strava.com.
+  static const String _baseUrl = bool.fromEnvironment('STRAVA_USE_DEDICATED_API_HOST')
+      ? 'https://v3.api.strava.com'
+      : 'https://www.strava.com/api/v3';
   static const String _authUrl = 'https://www.strava.com/oauth/authorize';
   static const String _mobileAuthUrl = 'https://www.strava.com/oauth/mobile/authorize';
   static const String _tokenUrl = 'https://www.strava.com/oauth/token';
