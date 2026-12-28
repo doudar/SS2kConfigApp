@@ -9,8 +9,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/services/intervals_service.dart';
+import 'package:ss2kconfigapp/services/rider_profiles.dart';
 import 'package:ss2kconfigapp/utils/device_data.dart';
 import 'package:ss2kconfigapp/utils/theme_provider.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_controller.dart';
@@ -21,7 +26,11 @@ import 'package:ss2kconfigapp/widgets/workout_dialog.dart';
 import 'package:ss2kconfigapp/widgets/workout_ftp_dialog.dart';
 import 'package:ss2kconfigapp/widgets/workout_menu.dart';
 
+import 'support/intervals_login.dart';
+
 class _Controller implements WorkoutController {
+  @override
+  String get riderId => RiderProfiles.primary;
   @override
   bool isPlaying = false;
   @override
@@ -64,6 +73,7 @@ void main() {
 
   setUp(() async {
     controller = _Controller();
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({
       'saved_workouts': jsonEncode([
         {
@@ -674,6 +684,85 @@ void main() {
       expect(result, apply ? 275.0 : null);
     }
   });
+
+  testWidgets(
+    'revocation closes open Intervals folders and updates Connected apps for that rider',
+    (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async => null,
+      );
+      final sam = (await RiderProfiles.create('Sam', 1)).active;
+      await connectIntervals(accessToken: 'sam-token', athleteId: 'sam');
+      await RiderProfiles.select(RiderProfiles.primary);
+      await connectIntervals(accessToken: 'alex-token', athleteId: 'alex');
+      await http.runWithClient(
+        () async {
+          await host(tester, browse: true);
+          await tapVisible(tester, find.text('Intervals.icu Library'));
+          await tapVisible(tester, find.text('Training plan'));
+          expect(find.text('No workouts in this folder yet.'), findsOneWidget);
+          await IntervalsService.handleAuthorizationResponse(
+            http.Response('', 401),
+            riderId: RiderProfiles.primary,
+            accessToken: 'alex-token',
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Training plan'), findsNothing);
+          expect(find.text("Today's Intervals.icu Workout"), findsNothing);
+          expect(find.text('Access ended · Tap to reconnect'), findsOneWidget);
+          expect(find.text('Connected · Tap to disconnect'), findsNothing);
+          expect(controller.loaded, isNull);
+
+          await RiderProfiles.select(sam.id);
+          await tester.pumpAndSettle();
+          expect(find.text('Accounts for Sam'), findsOneWidget);
+          expect(find.text('Connected · Tap to disconnect'), findsOneWidget);
+          expect(find.text('Access ended · Tap to reconnect'), findsNothing);
+          await RiderProfiles.select(RiderProfiles.primary);
+          await tester.pumpAndSettle();
+          await tapVisible(tester, find.byTooltip('Close'));
+          await tapVisible(tester, find.text('Choose a workout'));
+          expect(find.text('Reconnect Intervals.icu'), findsOneWidget);
+          expect(find.text('Intervals.icu Library'), findsNothing);
+        },
+        () => MockClient(
+          (_) async =>
+              http.Response('[{"name":"Training plan","children":[]}]', 200),
+        ),
+      );
+    },
+  );
+
+  testWidgets(
+    'opening Connected apps checks the grant once and shows remote revocation',
+    (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async => null,
+      );
+      await connectIntervals(
+        accessToken: 'old-token',
+        athleteId: 'alex',
+        scope: 'CALENDAR:READ',
+      );
+      final requests = <http.Request>[];
+      await http.runWithClient(
+        () async {
+          await host(tester);
+          await tapVisible(tester, find.text('Connected apps'));
+          expect(find.text('Access ended · Tap to reconnect'), findsOneWidget);
+          expect(find.text('Connected · Tap to disconnect'), findsNothing);
+          expect(requests.single.headers['Authorization'], 'Bearer old-token');
+          expect(requests.single.url.path, '/api/v1/athlete/0/events');
+        },
+        () => MockClient((request) async {
+          requests.add(request);
+          return http.Response('', 401);
+        }),
+      );
+    },
+  );
 
   testWidgets(
     'account disconnection requires confirmation and refreshes status',

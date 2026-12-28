@@ -272,10 +272,12 @@ class WorkoutSavedDialog extends StatelessWidget {
     super.key,
     required this.filePath,
     this.uploadResults = const {},
+    this.reconnectIntervals = false,
     this.executionSummary,
   });
   final String filePath;
   final Map<String, bool> uploadResults;
+  final bool reconnectIntervals;
   final String? executionSummary;
 
   @override
@@ -343,6 +345,8 @@ class WorkoutSavedDialog extends StatelessWidget {
                     child: Text(
                       result.value
                           ? 'Uploaded to ${result.key}'
+                          : result.key == 'Intervals.icu' && reconnectIntervals
+                          ? 'Reconnect Intervals.icu in Connected apps, then retry from Past rides.'
                           : 'Could not upload to ${result.key}. Retry from Past rides when online.',
                     ),
                   ),

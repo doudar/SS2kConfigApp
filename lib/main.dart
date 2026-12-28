@@ -25,6 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'services/strava_service.dart';
 import 'services/rider_profiles.dart';
+import 'services/intervals_credentials.dart';
 import 'services/intervals_service.dart';
 import 'screens/scan_screen.dart';
 import 'screens/workout_screen.dart';
@@ -39,6 +40,7 @@ import 'utils/app_release_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(IntervalsCredentials.migrateHousehold());
   FlutterBluePlus.setLogLevel(kDebugMode ? LogLevel.verbose : LogLevel.warning);
   fvp.registerWith(
     options: {
@@ -370,7 +372,7 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
     // The stream includes the link that launched the app as well as later links.
     _linkSubscription = AppLinks().uriLinkStream.listen(
       _handleDeepLink,
-      onError: (Object error) => debugPrint('Deep link error: $error'),
+      onError: (Object _) => debugPrint('Could not read the app link.'),
     );
   }
 

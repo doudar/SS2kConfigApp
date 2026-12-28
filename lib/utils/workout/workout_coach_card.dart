@@ -819,29 +819,32 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
                 icon: const Icon(Icons.folder_open, size: 18),
                 label: const Text('Explore workouts'),
               ),
-              TextButton.icon(
-                onPressed:
-                    _connected == null || _refreshingIntervals || _reconnecting
-                    ? null
-                    : _connected!
-                    ? _refreshIntervals
-                    : _reconnect,
-                icon: Icon(
-                  _connected == true ? Icons.refresh : Icons.link,
-                  size: 18,
-                ),
-                label: Text(
-                  _reconnecting
-                      ? 'Connecting to Intervals.icu…'
-                      : _refreshingIntervals
-                      ? 'Refreshing Intervals.icu…'
-                      : _connected == null
-                      ? 'Checking Intervals.icu…'
+              if (!showReconnect || _connected == true)
+                TextButton.icon(
+                  onPressed:
+                      _connected == null ||
+                          _refreshingIntervals ||
+                          _reconnecting
+                      ? null
                       : _connected!
-                      ? 'Refresh Intervals.icu'
-                      : 'Connect to Intervals.icu',
+                      ? _refreshIntervals
+                      : _reconnect,
+                  icon: Icon(
+                    _connected == true ? Icons.refresh : Icons.link,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _reconnecting
+                        ? 'Connecting to Intervals.icu…'
+                        : _refreshingIntervals
+                        ? 'Refreshing Intervals.icu…'
+                        : _connected == null
+                        ? 'Checking Intervals.icu…'
+                        : _connected!
+                        ? 'Refresh Intervals.icu'
+                        : 'Connect to Intervals.icu',
+                  ),
                 ),
-              ),
             ],
           ),
           if (advice != null) ...[
@@ -914,14 +917,18 @@ class _WorkoutCoachCardState extends State<WorkoutCoachCard>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      hasCurrentFitness
+                      data.account == 'local'
+                          ? 'Intervals.icu needs your permission'
+                          : hasCurrentFitness
                           ? 'Include your ride history'
                           : 'Connect your fitness data',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      hasCurrentFitness
+                      data.account == 'local'
+                          ? data.note
+                          : hasCurrentFitness
                           ? 'Reconnect Intervals.icu to review activity access, so workout suggestions can account for your completed rides.'
                           : 'Intervals.icu is connected, but today’s Fitness, Fatigue and Form are unavailable. Your connection may need wellness access. Reconnect and allow it to help tailor workout load and recovery days to your fitness.',
                       style: const TextStyle(

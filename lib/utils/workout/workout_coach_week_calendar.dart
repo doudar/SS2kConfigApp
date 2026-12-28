@@ -25,6 +25,12 @@ Stream<WeekCalendar> readCoachWeekCalendar({
   final tokens = await IntervalsService.getStoredTokens(riderId: riderId);
   final token = tokens['accessToken'];
   if (token == null || token.isEmpty || tokens['athleteId'] != account) return;
+  Future<bool> stillConnected() async {
+    if (await RiderProfiles.activeId() != riderId) return false;
+    final current = await IntervalsService.getStoredTokens(riderId: riderId);
+    return current['accessToken'] == token && current['athleteId'] == account;
+  }
+
   final key = '${IntervalsService.calendarCachePrefix}$account';
   final grants = tokens['scope']?.toUpperCase().split(RegExp(r'[,\s]+'));
   if (grants != null &&
@@ -54,6 +60,7 @@ Stream<WeekCalendar> readCoachWeekCalendar({
     return entries;
   }
 
+  var showedCached = false;
   try {
     final cached = jsonDecode(prefs.getString(key) ?? '{}') as Map;
     if (cached['rows'] is List && cached['updated'] is int) {
@@ -61,6 +68,7 @@ Stream<WeekCalendar> readCoachWeekCalendar({
         DateTime.fromMillisecondsSinceEpoch(cached['updated'] as int),
       );
       if (!age.isNegative && age <= const Duration(days: 2)) {
+        showedCached = true;
         yield calendarFrom(cached['rows'] as List);
         if (cached['from'] == _isoDay(from) &&
             (cached['to'] as String? ?? _isoDay(coachCalendarDate(from, 6)))
@@ -74,7 +82,8 @@ Stream<WeekCalendar> readCoachWeekCalendar({
     // A previous or incomplete snapshot can be refreshed from the calendar.
   }
 
-  if (cachedOnly) return;
+  // The stream may have been paused at the cached result during a disconnect.
+  if (cachedOnly || (showedCached && !await stillConnected())) return;
   final client = createClient();
   try {
     final url = Uri.https('intervals.icu', '/api/v1/athlete/$account/events', {
@@ -86,12 +95,17 @@ Stream<WeekCalendar> readCoachWeekCalendar({
     final response = await client
         .get(url, headers: {'Authorization': 'Bearer $token'})
         .timeout(const Duration(seconds: 8));
-    final current = await IntervalsService.getStoredTokens(riderId: riderId);
-    if (current['accessToken'] != token ||
-        current['athleteId'] != account ||
-        await RiderProfiles.activeId() != riderId)
+    // A response belongs to the requesting rider, even after a profile switch.
+    if (await IntervalsService.handleAuthorizationResponse(
+      response,
+      riderId: riderId,
+      accessToken: token,
+    )) {
+      yield {};
       return;
-    if (response.statusCode == 401 || response.statusCode == 403) {
+    }
+    if (!await stillConnected()) return;
+    if (response.statusCode == 403) {
       await prefs.remove(key);
       yield {};
       return;

@@ -135,6 +135,39 @@ void main() {
   );
 
   testWidgets(
+    'a revoked account offers reconnect without claiming it is connected',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: WorkoutCoachCard(
+                ftp: 200,
+                onSelect: (_) {},
+                onBrowse: () {},
+                onSetupRider: () {},
+                isConnected: () async => false,
+                load: (_, {bool refreshRemote = false}) async =>
+                    const CoachData(
+                      history: [],
+                      candidates: [],
+                      needsReconnect: true,
+                      note: 'Your saved rides are still available.',
+                    ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Reconnect Intervals.icu'), findsOneWidget);
+      expect(find.text('Connect to Intervals.icu'), findsNothing);
+      expect(find.textContaining('Your saved rides'), findsOneWidget);
+      expect(find.textContaining('Intervals.icu is connected'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'missing current metrics offer a permissions review even without a 403',
     (tester) async {
       await tester.pumpWidget(

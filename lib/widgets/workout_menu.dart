@@ -235,27 +235,35 @@ class WorkoutMenu extends StatelessWidget {
     );
   }
 
+  Future<void> _offerIntervalsReconnect(BuildContext context, String rider) async {
+    if (await IntervalsService.needsReconnect(riderId: rider) &&
+        await RiderProfiles.activeId() == rider &&
+        context.mounted) {
+      await WorkoutConnectedAccounts.showConnectedAccountsDialog(context);
+    }
+  }
+
   Future<void> _loadTodaysWorkoutFromIntervals(BuildContext context) async {
     try {
       final rider = await RiderProfiles.activeId();
       final connection = IntervalsService.connectionChanges.value;
       bool current() => workoutController.riderId == rider && connection == IntervalsService.connectionChanges.value;
       if (!await IntervalsService.isAuthenticated(riderId: rider)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please connect to Intervals.icu first in Connected Accounts'),
-            backgroundColor: Colors.orange,
-          ),
-        );
+        await _offerIntervalsReconnect(context, rider);
         return;
       }
+      if (!context.mounted || !current()) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Loading today\'s workout from Intervals.icu...'), duration: Duration(seconds: 2)),
       );
 
       final todaysWorkout = await IntervalsService.getTodaysWorkout(riderId: rider);
-      if (!context.mounted || !current()) return;
+      if (!context.mounted) return;
+      if (!current()) {
+        await _offerIntervalsReconnect(context, rider);
+        return;
+      }
       if (todaysWorkout == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -295,21 +303,39 @@ class WorkoutMenu extends StatelessWidget {
     }
   }
 
+  // A refresh can lose authorization while the rider browses saved folders.
+  // Remove only our picker routes, including a nested folder if it is open.
+  Future<Map<String, dynamic>?> _showIntervalsPicker({
+    required BuildContext context,
+    required WidgetBuilder builder,
+  }) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<Map<String, dynamic>>(context: context, builder: builder);
+    void close() {
+      if (route.isActive) navigator.removeRoute(route);
+    }
+
+    IntervalsService.connectionChanges.addListener(close);
+    RiderProfiles.changes.addListener(close);
+    try {
+      return await navigator.push(route);
+    } finally {
+      IntervalsService.connectionChanges.removeListener(close);
+      RiderProfiles.changes.removeListener(close);
+    }
+  }
+
   Future<void> _pickWorkoutFromIntervals(BuildContext context) async {
     try {
       final rider = await RiderProfiles.activeId();
       final connection = IntervalsService.connectionChanges.value;
       bool current() => workoutController.riderId == rider && connection == IntervalsService.connectionChanges.value;
       if (!await IntervalsService.isAuthenticated(riderId: rider)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please connect to Intervals.icu first in Connected Accounts'),
-            backgroundColor: Colors.orange,
-          ),
-        );
+        await _offerIntervalsReconnect(context, rider);
         return;
       }
-      await showDialog<Map<String, dynamic>>(
+      if (!context.mounted || !current()) return;
+      await _showIntervalsPicker(
         context: context,
         builder: (dialogCtx) {
           List<Map<String, dynamic>> folders = [];
@@ -345,7 +371,7 @@ class WorkoutMenu extends StatelessWidget {
           }
 
           Future<Map<String, dynamic>?> pickWorkoutFromFolder(Map<String, dynamic> folder) {
-            return showDialog<Map<String, dynamic>>(
+            return _showIntervalsPicker(
               context: dialogCtx,
               builder: (_) => IntervalsWorkoutFolderDialog(
                 folder: folder,
@@ -453,7 +479,11 @@ class WorkoutMenu extends StatelessWidget {
           );
         },
       ).then((selectedWorkout) async {
-        if (selectedWorkout == null || !current()) return;
+        if (!current()) {
+          await _offerIntervalsReconnect(context, rider);
+          return;
+        }
+        if (selectedWorkout == null) return;
 
         final zwoContent = IntervalsWorkoutConverter.importEventToZwo(Map<String, dynamic>.from(selectedWorkout));
 
@@ -586,29 +616,36 @@ class WorkoutMenu extends StatelessWidget {
                     subtitle: 'Choose a .zwo file',
                     onTap: () => _runAfterDialogClose(ctx, () => _importZwo(rootContext)),
                   ),
-                  FutureBuilder<bool>(
-                    future: IntervalsService.isAuthenticated(),
-                    builder: (futureContext, snapshot) {
-                      if (snapshot.connectionState == ConnectionState.waiting) {
-                        return const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 8.0),
-                          child: LinearProgressIndicator(),
-                        );
-                      }
+                  ListenableBuilder(
+                    listenable: Listenable.merge([IntervalsService.connectionChanges, RiderProfiles.changes]),
+                    builder: (context, _) => FutureBuilder(
+                      future: IntervalsService.connectionStatus(),
+                      builder: (futureContext, snapshot) {
+                        if (snapshot.connectionState == ConnectionState.waiting) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 8.0),
+                            child: LinearProgressIndicator(),
+                          );
+                        }
 
-                      final isConnected = snapshot.data == true;
-                      return WorkoutActionTile(
-                        icon: Icons.link_rounded,
-                        title: isConnected ? 'Intervals.icu Library' : 'Connect Intervals.icu',
-                        onTap: () => _runAfterDialogClose(ctx, () {
-                          if (isConnected) {
-                            _pickWorkoutFromIntervals(rootContext);
-                          } else {
-                            WorkoutConnectedAccounts.showConnectedAccountsDialog(rootContext);
-                          }
-                        }),
-                      );
-                    },
+                        final isConnected = snapshot.data == IntervalsConnection.connected;
+                        return WorkoutActionTile(
+                          icon: Icons.link_rounded,
+                          title: switch (snapshot.data) {
+                            IntervalsConnection.connected => 'Intervals.icu Library',
+                            IntervalsConnection.reconnect => 'Reconnect Intervals.icu',
+                            _ => 'Connect Intervals.icu',
+                          },
+                          onTap: () => _runAfterDialogClose(ctx, () {
+                            if (isConnected) {
+                              _pickWorkoutFromIntervals(rootContext);
+                            } else {
+                              WorkoutConnectedAccounts.showConnectedAccountsDialog(rootContext);
+                            }
+                          }),
+                        );
+                      },
+                    ),
                   ),
                   WorkoutActionTile(
                     icon: Icons.folder_open_rounded,

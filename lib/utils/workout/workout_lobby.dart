@@ -447,7 +447,9 @@ class _WorkoutLobbyState extends State<WorkoutLobby> {
                       ],
                     ],
                     if (width >= 760 || !_coachTab || emptyProfile) ...[
-                      if (!emptyProfile) const WorkoutAccountPrompt(),
+                      // The coach already offers reconnect beside the ride on wide screens.
+                      if (!emptyProfile)
+                        WorkoutAccountPrompt(showReconnect: width < 760),
                       const SizedBox(height: 26),
                       Wrap(
                         alignment: WrapAlignment.spaceBetween,

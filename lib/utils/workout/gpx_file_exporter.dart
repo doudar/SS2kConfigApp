@@ -283,6 +283,9 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
             riderId: riderId,
           ),
       }, onUploading: (app) => progressMessage.value = 'Uploading to $app...');
+      final reconnectIntervals = uploadResults['Intervals.icu'] == false &&
+          await IntervalsService.needsReconnect(riderId: riderId) &&
+          workoutController.riderId == riderId;
       if (context.mounted) {
         if (_tryCloseDialogIfShown(context, progressDialogShown)) {
           progressDialogShown = false;
@@ -293,6 +296,7 @@ ${records.map((point) => '''   <trkpt lat="${point.positionLat}" lon="${point.po
             return WorkoutSavedDialog(
               filePath: fitFilePath,
               uploadResults: uploadResults,
+              reconnectIntervals: reconnectIntervals,
               executionSummary: execution?.summary,
             );
           },

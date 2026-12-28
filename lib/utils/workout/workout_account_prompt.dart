@@ -10,10 +10,12 @@ class WorkoutAccountPrompt extends StatefulWidget {
     super.key,
     this.connectIntervals = IntervalsService.authenticate,
     this.connectStrava = StravaService.authenticate,
+    this.showReconnect = true,
   });
 
   final Future<void> Function(BuildContext) connectIntervals;
   final Future<void> Function(BuildContext) connectStrava;
+  final bool showReconnect;
 
   @override
   State<WorkoutAccountPrompt> createState() => _WorkoutAccountPromptState();
@@ -23,8 +25,10 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
     with WidgetsBindingObserver {
   static const _dismissedKey = 'workout_account_suggestions_dismissed';
   static const _accent = Color(0xff8abaff);
-  bool _ready = false, _dismissed = false, _connecting = false;
-  bool _intervalsConnected = false, _stravaConnected = false;
+  RiderPreferences? _owner;
+  bool _dismissed = false, _dismissedReconnect = false, _connecting = false;
+  IntervalsConnection _intervals = IntervalsConnection.disconnected;
+  bool _stravaConnected = false;
   int _revision = 0;
 
   @override
@@ -39,34 +43,35 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
 
   void _riderChanged() {
     setState(() {
-      _ready = false;
+      _owner = null;
       _dismissed = false;
+      _dismissedReconnect = false;
     });
     unawaited(_refresh());
   }
 
   Future<void> _refresh() async {
-    if (_dismissed) return;
     final revision = ++_revision;
     try {
       final prefs = await RiderPreferences.open();
-      if (!mounted || revision != _revision || _dismissed) return;
-      if (prefs.getBool(_dismissedKey) ?? false) {
-        setState(() => _dismissed = true);
-        return;
-      }
-      // This is account discovery, not token validation. Read local connection
-      // state so an offline ride or an expired token never triggers a sales
-      // prompt or a background network refresh.
-      final tokens = await Future.wait([
-        IntervalsService.getStoredTokens(riderId: prefs.riderId),
-        StravaService.getStoredTokens(riderId: prefs.riderId),
-      ]);
-      if (!mounted || revision != _revision || _dismissed) return;
+      // A revoked connection still needs attention when suggestions are off.
+      // Read local state only, so an offline ride never triggers a refresh.
+      final intervals = await IntervalsService.connectionStatus(
+        riderId: prefs.riderId,
+      );
+      final dismissed = _dismissed || (prefs.getBool(_dismissedKey) ?? false);
+      final strava = dismissed
+          ? null
+          : await StravaService.getStoredTokens(riderId: prefs.riderId);
+      if (!mounted || revision != _revision) return;
       setState(() {
-        _intervalsConnected = tokens[0]['accessToken']?.isNotEmpty ?? false;
-        _stravaConnected = tokens[1]['accessToken']?.isNotEmpty ?? false;
-        _ready = true;
+        _owner = prefs;
+        _dismissed = _dismissed || dismissed;
+        _intervals = intervals;
+        if (intervals != IntervalsConnection.reconnect) {
+          _dismissedReconnect = false;
+        }
+        _stravaConnected = strava?['accessToken']?.isNotEmpty ?? false;
       });
     } catch (_) {
       // Unknown account state should not be mistaken for a disconnected user.
@@ -79,10 +84,11 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
   }
 
   Future<void> _dismiss() async {
+    final owner = _owner;
+    if (owner == null) return;
     setState(() => _dismissed = true);
     try {
-      final prefs = await RiderPreferences.open();
-      await prefs.setBool(_dismissedKey, true);
+      await owner.setBool(_dismissedKey, true);
     } catch (_) {
       // Still honor dismissal for this visit if preferences are unavailable.
     }
@@ -100,7 +106,7 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Unable to connect right now. Try again from Connected Accounts.',
+              'Unable to connect right now. Try again from Connected apps.',
             ),
           ),
         );
@@ -150,7 +156,50 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
 
   @override
   Widget build(BuildContext context) {
-    if (!_ready || _dismissed || (_intervalsConnected && _stravaConnected)) {
+    if (_owner == null) return const SizedBox.shrink();
+    if (widget.showReconnect &&
+        _intervals == IntervalsConnection.reconnect &&
+        !_dismissedReconnect) {
+      return Card(
+        margin: const EdgeInsets.only(top: 20),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 12, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Intervals.icu access ended',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Dismiss reconnect reminder',
+                    onPressed: () => setState(() => _dismissedReconnect = true),
+                    icon: const Icon(Icons.close, size: 20),
+                  ),
+                ],
+              ),
+              const Text(
+                'Your rides are still saved here. Reconnect to sync workouts and upload rides.',
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _connecting
+                    ? null
+                    : () => _connect(widget.connectIntervals),
+                icon: const Icon(Icons.link, size: 18),
+                label: const Text('Reconnect Intervals.icu'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final suggestIntervals = _intervals == IntervalsConnection.disconnected;
+    if (_dismissed || (!suggestIntervals && _stravaConnected)) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -194,7 +243,7 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
             LayoutBuilder(
               builder: (context, constraints) {
                 final services = [
-                  if (!_intervalsConnected)
+                  if (suggestIntervals)
                     _service(
                       name: 'Intervals.icu',
                       benefits:
@@ -234,7 +283,7 @@ class _WorkoutAccountPromptState extends State<WorkoutAccountPrompt>
             ),
             const SizedBox(height: 12),
             const Text(
-              'Optional. You can connect anytime from the workout menu → Connected Accounts.',
+              'Optional. You can connect anytime from the workout menu → Connected apps.',
               style: TextStyle(
                 color: Color(0xffa4b5cc),
                 fontSize: 12,
