@@ -297,6 +297,23 @@ void main() {
     expect(find.text('Save FIT file'), findsOneWidget);
   });
 
+  testWidgets(
+    'revoked upload still confirms the save and explains how to retry',
+    (tester) async {
+      await open(
+        tester,
+        const WorkoutSavedDialog(
+          filePath: 'ride.fit',
+          uploadResults: {'Intervals.icu': false},
+          reconnectIntervals: true,
+        ),
+      );
+      expect(find.text('Workout saved'), findsOneWidget);
+      expect(find.textContaining('Reconnect Intervals.icu'), findsOneWidget);
+      expect(find.textContaining('when online'), findsNothing);
+    },
+  );
+
   testWidgets('saved file exposes its path and explicit share decision', (
     tester,
   ) async {

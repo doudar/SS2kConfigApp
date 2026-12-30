@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/services/intervals_service.dart';
 import 'package:ss2kconfigapp/services/rider_profiles.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_card.dart';
@@ -16,9 +19,11 @@ import 'package:ss2kconfigapp/utils/workout/workout_coach_week_forecast.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_lobby_choice.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_painter.dart';
 
+import 'support/intervals_login.dart';
 import 'workout_coach_test.dart' as fixtures;
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   final now = DateTime(2026, 11, 30, 9);
   const data = CoachData(history: [], candidates: []);
   const config = CoachConfiguration(
@@ -413,10 +418,81 @@ void main() {
       expect(await read(next.active.id, now), isEmpty);
       expect(calls, 2);
       await RiderProfiles.select(RiderProfiles.primary);
-      final prefs = await RiderPreferences.open();
-      await prefs.setString('intervals_scope', 'ACTIVITY:READ');
+      await connectIntervals(
+        accessToken: 'limited',
+        athleteId: 'i42',
+        scope: 'ACTIVITY:READ',
+      );
       expect(await read(RiderProfiles.primary, now), isEmpty);
       expect(calls, 2);
+    },
+  );
+
+  test('a paused calendar never refreshes with a revoked token', () async {
+    SharedPreferences.setMockInitialValues({});
+    await connectIntervals(accessToken: 'first', athleteId: 'i42');
+    final prefs = await RiderPreferences.open();
+    await prefs.setString(
+      '${IntervalsService.calendarCachePrefix}i42',
+      jsonEncode({
+        'rows': [],
+        'updated': now
+            .subtract(const Duration(hours: 1))
+            .millisecondsSinceEpoch,
+      }),
+    );
+    var calls = 0;
+    final calendar = StreamIterator(
+      readCoachWeekCalendar(
+        riderId: prefs.riderId,
+        account: 'i42',
+        now: now,
+        createClient: () => MockClient((_) async {
+          calls++;
+          return http.Response('[]', 200);
+        }),
+      ),
+    );
+    expect(await calendar.moveNext(), isTrue);
+    await IntervalsService.handleAuthorizationResponse(
+      http.Response('', 401),
+      riderId: prefs.riderId,
+      accessToken: 'first',
+    );
+    expect(await calendar.moveNext(), isFalse);
+    expect(calls, 0);
+  });
+
+  test(
+    'a late calendar denial only disconnects the requesting rider',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final second = (await RiderProfiles.create('Second rider', 1)).active.id;
+      await connectIntervals(accessToken: 'second', athleteId: 'i24');
+      await RiderProfiles.select(RiderProfiles.primary);
+      await connectIntervals(accessToken: 'first', athleteId: 'i42');
+      final before = IntervalsService.connectionChanges.value;
+      var calls = 0;
+      Future<List<WeekCalendar>> read() => readCoachWeekCalendar(
+        riderId: RiderProfiles.primary,
+        account: 'i42',
+        now: now,
+        createClient: () => MockClient((request) async {
+          calls++;
+          expect(request.headers['Authorization'], 'Bearer first');
+          await RiderProfiles.select(second);
+          return http.Response('', 401);
+        }),
+      ).toList();
+      expect((await read()).single, isEmpty);
+      expect(IntervalsService.connectionChanges.value, before);
+      expect(await IntervalsService.isAuthenticated(), isTrue);
+      expect(await IntervalsService.needsReconnect(), isFalse);
+      await RiderProfiles.select(RiderProfiles.primary);
+      expect(await IntervalsService.isAuthenticated(), isFalse);
+      expect(await IntervalsService.needsReconnect(), isTrue);
+      expect(await read(), isEmpty);
+      expect(calls, 1);
     },
   );
 

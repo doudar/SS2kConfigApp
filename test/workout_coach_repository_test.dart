@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:fit_tool/fit_tool.dart' show RecordMessage;
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,11 +14,14 @@ import 'package:ss2kconfigapp/utils/workout/coach_power_profile.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
 
+import 'support/intervals_login.dart';
+
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   late Directory temp;
   const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     IntervalsService.resetLibraryMemory();
     temp = await Directory.systemTemp.createTemp('ss2k_coach_test_');
@@ -203,11 +207,14 @@ void main() {
         (await WorkoutCoachRepository.load(200)).goal,
         CoachGoal.performance,
       );
-      await prefs.setString('intervals_athlete_id', 'athlete-two');
+      await connectIntervals(
+        accessToken: 'second-token',
+        athleteId: 'athlete-two',
+      );
       expect((await WorkoutCoachRepository.load(200)).powerProfile, isNull);
       expect((await WorkoutCoachRepository.load(200)).history, isEmpty);
       expect((await WorkoutCoachRepository.load(200)).wellness, isEmpty);
-      await prefs.remove('intervals_access_token');
+      await IntervalsService.clearTokens();
       final disconnected = await WorkoutCoachRepository.load(
         200,
         refreshRemote: true,
@@ -240,6 +247,8 @@ void main() {
       });
       final data = await WorkoutCoachRepository.load(200, refreshRemote: true);
       expect(data.needsReconnect, isTrue);
+      expect(await IntervalsService.isAuthenticated(), isTrue);
+      expect(await IntervalsService.needsReconnect(), isFalse);
       expect(data.incomplete, isTrue);
       expect(data.candidates, isNotEmpty);
       await WorkoutCoachRepository.load(200, refreshRemote: true);
@@ -529,10 +538,59 @@ void main() {
       });
     }
 
+    test(
+      'revoked coach access keeps local rides and the other rider connected',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          ...connection(RiderProfiles.primary),
+          ...connection(other),
+        });
+        final ride = File('${temp.path}/workouts/recorded.gpx');
+        await ride.create(recursive: true);
+        await ride.writeAsString('<gpx/>');
+        final start = DateTime.now().subtract(const Duration(days: 1));
+        await cacheFallbackGpxRide(ride, [
+          RecordMessage()..timestamp = start.millisecondsSinceEpoch,
+          RecordMessage()..timestamp = start.millisecondsSinceEpoch + 60000,
+        ], 200);
+        final requests = <String>[];
+        WorkoutCoachRepository.createClient = () => MockClient((request) async {
+          requests.add(request.headers['Authorization']!);
+          return http.Response('', 401);
+        });
+        final before = IntervalsService.connectionChanges.value;
+        final revoked = await WorkoutCoachRepository.load(
+          200,
+          refreshRemote: true,
+        );
+        expect(IntervalsService.connectionChanges.value, before + 1);
+        expect(revoked.account, 'local');
+        expect(revoked.needsReconnect, isTrue);
+        expect(revoked.history.single.remote, isFalse);
+        expect(await ride.readAsString(), '<gpx/>');
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.containsKey('workout_coach_remote_athlete'), isFalse);
+        expect(prefs.containsKey('coach_calendar_week_athlete'), isFalse);
+        expect(
+          prefs.getString(keyFor(other, 'workout_coach_remote_athlete')),
+          copied,
+        );
+        expect(await IntervalsService.isAuthenticated(riderId: other), isTrue);
+        expect(await IntervalsService.needsReconnect(riderId: other), isFalse);
+        expect(requests, isNotEmpty);
+        expect(requests, everyElement('Bearer token-primary'));
+        requests.clear();
+        final next = await WorkoutCoachRepository.load(
+          200,
+          refreshRemote: true,
+        );
+        expect(next.needsReconnect, isTrue);
+        expect(requests, isEmpty);
+      },
+    );
+
     test('a sync in flight cannot restore the copied data', () async {
-      SharedPreferences.setMockInitialValues(
-        connection(RiderProfiles.primary),
-      );
+      SharedPreferences.setMockInitialValues(connection(RiderProfiles.primary));
       final requested = Completer<void>();
       final respond = Completer<void>();
       WorkoutCoachRepository.createClient = () => MockClient((_) async {

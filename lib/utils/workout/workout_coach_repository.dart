@@ -80,9 +80,19 @@ class WorkoutCoachRepository {
   // the picker snapshot without storing another copy of the workouts on disk.
   static final _libraryCandidates = Expando<Future<List<CoachCandidate>>>();
 
-  static bool _canReadPowerProfile(Map<String, String?> tokens) {
+  static String? _connectedAccount(Map<String, String?> tokens) {
     final athlete = tokens['athleteId'];
-    if (athlete == null || athlete.isEmpty || athlete == '0') return false;
+    if (!(tokens['accessToken']?.isNotEmpty ?? false) ||
+        athlete == null ||
+        athlete.isEmpty ||
+        athlete == '0') {
+      return null;
+    }
+    return athlete;
+  }
+
+  static bool _canReadPowerProfile(Map<String, String?> tokens) {
+    if (_connectedAccount(tokens) == null) return false;
     final scope = tokens['scope'];
     // Older connections can lack the grant label. The API enforces access.
     return scope == null ||
@@ -105,14 +115,13 @@ class WorkoutCoachRepository {
     final tokens = await IntervalsService.getStoredTokens(
       riderId: prefs.riderId,
     );
-    final account = tokens['athleteId'];
-    if (!(tokens['accessToken']?.isNotEmpty ?? false) ||
-        account == null ||
-        account.isEmpty ||
-        account == '0')
-      return;
+    final account = _connectedAccount(tokens);
+    if (account == null) return;
     final cache = _cache(prefs, account)..remove('attemptAt');
-    await prefs.setString('${IntervalsService.coachCachePrefix}$account', jsonEncode(cache));
+    await prefs.setString(
+      '${IntervalsService.coachCachePrefix}$account',
+      jsonEncode(cache),
+    );
   }
 
   static Future<CoachData> load(
@@ -121,16 +130,10 @@ class WorkoutCoachRepository {
   }) async {
     final now = DateTime.now();
     final prefs = await RiderPreferences.open();
-    final tokens = await IntervalsService.getStoredTokens(
-      riderId: prefs.riderId,
-    );
-    final hasToken = tokens['accessToken']?.isNotEmpty ?? false;
-    // Riders who disconnected in an older version still have these copies.
-    if (!hasToken) await IntervalsService.clearCopiedData(prefs);
-    final athlete = tokens['athleteId'];
-    final connected =
-        hasToken && athlete != null && athlete.isNotEmpty && athlete != '0';
-    final account = connected ? tokens['athleteId']! : 'local';
+    final household = RiderProfiles.changes.value;
+    final connection = IntervalsService.connectionChanges.value;
+    var tokens = await IntervalsService.getStoredTokens(riderId: prefs.riderId);
+    var account = _connectedAccount(tokens);
     if (_local == null ||
         _localRider != prefs.riderId ||
         _localFtp != ftp ||
@@ -154,7 +157,7 @@ class WorkoutCoachRepository {
     }
     final localPending = _local!;
     final candidatesPending = _candidates!;
-    if (connected && refreshRemote) {
+    if (account != null && refreshRemote) {
       final key = '${prefs.riderId}:$account:${tokens['scope']}';
       await (_pendingRemote[key] ??= _refreshRemote(prefs, tokens, account)
           .whenComplete(() {
@@ -165,17 +168,28 @@ class WorkoutCoachRepository {
       localPending,
       candidatesPending,
     ]);
+    // A refresh may itself have detected a revoked grant.
+    if (connection != IntervalsService.connectionChanges.value ||
+        household != RiderProfiles.changes.value) {
+      tokens = await IntervalsService.getStoredTokens(riderId: prefs.riderId);
+      account = _connectedAccount(tokens);
+    }
     final local = results[0] as _LocalHistory?;
     final candidates = [...results[1] as List<CoachCandidate>];
     var history = [...?local?.rides];
     var note = 'Saved rides on this device';
-    var incomplete = hasToken && !connected;
-    var reconnect = hasToken && !connected;
-    if (reconnect)
-      note = 'Reconnect Intervals.icu to identify your athlete account.';
+    var reconnect =
+        account == null &&
+        ((tokens['accessToken']?.isNotEmpty ?? false) ||
+            await IntervalsService.needsReconnect(riderId: prefs.riderId));
+    var incomplete = reconnect;
+    if (reconnect) {
+      note =
+          'Reconnect Intervals.icu to sync your training data. Your saved rides are still available.';
+    }
     List<CoachWellness>? wellness;
     CoachPowerProfile? powerProfile;
-    if (connected) {
+    if (account != null) {
       final cache = _cache(prefs, account);
       final profileAt = DateTime.tryParse('${cache['powerProfileAt']}');
       final readAt = DateTime.now();
@@ -260,7 +274,7 @@ class WorkoutCoachRepository {
       hasLocalRides: local?.hasFiles ?? false,
       history: history,
       candidates: candidates.where((c) => seen.add(c.choice.content)).toList(),
-      account: account,
+      account: account ?? 'local',
       goal: config.goal,
       configuration: config,
       incomplete: incomplete || local == null,
@@ -293,7 +307,10 @@ class WorkoutCoachRepository {
   static Map<String, dynamic> _cache(RiderPreferences prefs, String account) {
     try {
       return Map<String, dynamic>.from(
-        jsonDecode(prefs.getString('${IntervalsService.coachCachePrefix}$account') ?? '{}'),
+        jsonDecode(
+          prefs.getString('${IntervalsService.coachCachePrefix}$account') ??
+              '{}',
+        ),
       );
     } catch (_) {
       return {};
@@ -367,8 +384,14 @@ class WorkoutCoachRepository {
               },
             )
             .timeout(const Duration(seconds: 7));
-        if (response.statusCode == 401 || response.statusCode == 403)
+        if (await IntervalsService.handleAuthorizationResponse(
+              response,
+              riderId: prefs.riderId,
+              accessToken: tokens['accessToken']!,
+            ) ||
+            response.statusCode == 403) {
           throw const _CoachPermission();
+        }
         if (response.statusCode != 200)
           throw const FormatException('Unavailable');
         return jsonDecode(response.body);
@@ -459,7 +482,10 @@ class WorkoutCoachRepository {
       cache.remove('powerProfile');
       cache.remove('powerProfileAt');
     }
-    await prefs.setString('${IntervalsService.coachCachePrefix}$account', jsonEncode(cache));
+    await prefs.setString(
+      '${IntervalsService.coachCachePrefix}$account',
+      jsonEncode(cache),
+    );
   }
 }
 

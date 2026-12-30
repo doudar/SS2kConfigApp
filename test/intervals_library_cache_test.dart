@@ -4,12 +4,14 @@ import 'dart:io';
 
 import 'package:fit_tool/fit_tool.dart' show RecordMessage;
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/services/intervals_service.dart';
 import 'package:ss2kconfigapp/utils/workout/gpx_to_fit.dart';
+import 'support/intervals_login.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -49,6 +51,7 @@ void main() {
   File snapshot() => directory.listSync().whereType<File>().single;
 
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({
       'intervals_access_token': 'token',
       'intervals_athlete_id': 'athlete',
@@ -270,12 +273,31 @@ void main() {
     expect((await browse(rider: 'second')).single['name'], 'Second rider');
     IntervalsService.resetLibraryMemory();
     expect(await browse(), first);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('intervals_athlete_id', 'new-athlete');
+    await connectIntervals(accessToken: 'new-token', athleteId: 'new-athlete');
     response = library('Other account');
     expect((await browse()).single['name'], 'Other account');
     expect(requests, 3);
   });
+
+  test(
+    'revocation removes only the rejected rider’s offline library',
+    () async {
+      final first = await browse();
+      response = library('Second rider');
+      await browse(rider: 'second');
+      expect(directory.listSync(), hasLength(2));
+      IntervalsService.resetLibraryMemory();
+      response = http.Response('', 401);
+      expect(await browse(rider: 'second', force: true), isEmpty);
+      expect(await IntervalsService.needsReconnect(riderId: 'second'), isTrue);
+      expect(directory.listSync(), hasLength(1));
+      IntervalsService.resetLibraryMemory();
+      expect(await browse(rider: 'second'), isEmpty);
+      expect(await browse(), first);
+      expect(await IntervalsService.needsReconnect(), isFalse);
+      expect(requests, 3);
+    },
+  );
 
   test(
     'a saved FIT can be retried after an offline upload without changing the ride',
@@ -316,8 +338,11 @@ void main() {
         contains(latin1.decode(bytes)),
       );
       expect(await ride.readAsBytes(), bytes);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('intervals_scope', 'LIBRARY:READ');
+      await connectIntervals(
+        accessToken: 'new-token',
+        athleteId: 'athlete',
+        scope: 'LIBRARY:READ',
+      );
       expect(await IntervalsService.canUpload(riderId: 'primary'), isFalse);
       expect(await upload(), isFalse);
       expect(uploads, hasLength(2));

@@ -273,12 +273,16 @@ class _CompletedActivitiesState extends State<CompletedActivities> {
         success = false;
       }
 
-      if (context.mounted) {
+      final reconnect = intervals && !success &&
+          await IntervalsService.needsReconnect(riderId: prefs.riderId);
+      if (context.mounted && widget.workoutController.riderId == prefs.riderId) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               success
                   ? 'Successfully uploaded to $destination'
+                  : reconnect
+                  ? 'Reconnect Intervals.icu in Connected apps to upload this ride.'
                   : 'Failed to upload to $destination',
             ),
             backgroundColor: success ? Colors.green : Colors.red,

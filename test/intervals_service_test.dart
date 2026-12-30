@@ -38,8 +38,7 @@ void main() {
     });
 
     test('should return empty list for workout library when not authenticated', () async {
-      // Test that getWorkoutLibrary returns empty list when not authenticated
-      final workouts = await IntervalsService.getWorkoutLibrary();
+      final workouts = await IntervalsService.getWorkoutFolders();
       expect(workouts, isEmpty);
     });
   });

@@ -1,10 +1,19 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ss2kconfigapp/services/intervals_service.dart';
+import 'package:ss2kconfigapp/services/rider_profiles.dart';
 import 'package:ss2kconfigapp/services/strava_service.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_account_prompt.dart';
+import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
+import 'package:ss2kconfigapp/utils/workout/workout_lobby.dart';
+
+import 'support/intervals_login.dart';
 
 Widget app({
   Future<void> Function(BuildContext)? intervals,
@@ -22,7 +31,10 @@ Widget app({
 );
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+  });
 
   testWidgets(
     'suggests only unconnected services and respects existing expired credentials',
@@ -41,8 +53,7 @@ void main() {
       expect(find.text('Connect Strava'), findsNothing);
       expect(find.text('Connect Intervals.icu'), findsOneWidget);
 
-      await prefs.setString('intervals_access_token', 'test-token');
-      IntervalsService.connectionChanges.value++;
+      await connectIntervals(accessToken: 'test-token', athleteId: 'alex');
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('workout-account-prompt')),
@@ -69,6 +80,100 @@ void main() {
   });
 
   testWidgets(
+    'only the revoked rider gets a reconnect reminder, even after dismissing suggestions',
+    (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async => null,
+      );
+      await connectIntervals(accessToken: 'alex-token', athleteId: 'alex');
+      final sam = (await RiderProfiles.create('Sam', 1)).active;
+      await connectIntervals(accessToken: 'sam-token', athleteId: 'sam');
+      await tester.pumpWidget(
+        app(
+          intervals: (_) =>
+              connectIntervals(accessToken: 'new-token', athleteId: 'sam'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Dismiss account suggestions'));
+      await tester.pumpAndSettle();
+
+      await http.runWithClient(
+        () => IntervalsService.getTodaysWorkout(riderId: sam.id),
+        () => MockClient((_) async => http.Response('', 401)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Reconnect Intervals.icu'), findsOneWidget);
+      expect(find.text('Connect Strava'), findsNothing);
+      await RiderProfiles.select(RiderProfiles.primary);
+      await tester.pumpAndSettle();
+      expect(find.text('Reconnect Intervals.icu'), findsNothing);
+      expect(find.text('Connect Intervals.icu'), findsNothing);
+      expect(await IntervalsService.isAuthenticated(), isTrue);
+
+      await RiderProfiles.select(sam.id);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reconnect Intervals.icu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reconnect Intervals.icu'), findsNothing);
+      expect(find.text('Connect Strava'), findsNothing);
+      expect(await IntervalsService.isAuthenticated(), isTrue);
+    },
+  );
+
+  testWidgets(
+    'the Classic lobby shows one reconnect action with or without the coach visible',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async => null,
+      );
+      await connectIntervals(accessToken: 'alice-token', athleteId: 'alice');
+      await IntervalsService.handleAuthorizationResponse(
+        http.Response('', 401),
+        riderId: RiderProfiles.primary,
+        accessToken: 'alice-token',
+      );
+      // Let the coach parse bundled workouts outside the widget test clock.
+      final data = await tester.runAsync(() => WorkoutCoachRepository.load(200));
+      expect(data?.needsReconnect, isTrue);
+      for (final width in [1100.0, 390.0]) {
+        tester.view.physicalSize = Size(width, 850);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkoutLobby(
+                name: '',
+                segments: const [],
+                endless: false,
+                ftp: 200,
+                onStart: null,
+                onSetupRider: () {},
+                onFtp: (_) {},
+                onSelect: (_) {},
+                onBrowse: () {},
+                loadChoices: () async => [],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // Both the initial and refreshed coach loads await the real-clock cache.
+        for (var i = 0; i < 2; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pumpAndSettle();
+        }
+        expect(find.text('Reconnect Intervals.icu'), findsOneWidget);
+        expect(find.text('Connect to Intervals.icu'), findsNothing);
+      }
+    },
+  );
+
+  testWidgets(
     'login routes correctly, prevents duplicate launches, and refreshes after success',
     (tester) async {
       final pending = Completer<void>();
@@ -91,8 +196,7 @@ void main() {
       await tester.tap(find.text('Connect Intervals.icu'));
       expect(intervals, 1);
       expect(strava, 0);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('intervals_access_token', 'test-token');
+      await connectIntervals(accessToken: 'test-token', athleteId: 'alex');
       pending.complete();
       await tester.pumpAndSettle();
       expect(find.text('Connect Intervals.icu'), findsNothing);
