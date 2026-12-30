@@ -1160,11 +1160,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: fbe3d0fa52917c8b27d83a33f7603de0e2bbcb7f
-      resolved-ref: fbe3d0fa52917c8b27d83a33f7603de0e2bbcb7f
+      ref: cb6c9bac36ec647453689036b12db4e6c46601f2
+      resolved-ref: cb6c9bac36ec647453689036b12db4e6c46601f2
       url: "https://github.com/doudar/SS2kProtocol.git"
     source: git
-    version: "0.3.0"
+    version: "0.4.0"
   stack_trace:
     dependency: transitive
     description:

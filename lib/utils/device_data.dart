@@ -4913,6 +4913,8 @@ class DeviceData {
       snapshot,
       customCharacteristic,
     );
+    // A complete snapshot from older firmware omits room temperature.
+    values.putIfAbsent(protocol.CommandId.roomTemperatureF, () => noFirmSupport);
     final rawFoundDevices = values.remove(0x14);
 
     for (final entry in values.entries) {
