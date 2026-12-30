@@ -36,6 +36,7 @@ import 'utils/theme_provider.dart';
 import 'utils/device_data.dart' show DeviceData;
 import 'utils/demo.dart' show demoModeBypass;
 import 'utils/app_release_service.dart';
+import 'utils/presets.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -234,6 +235,11 @@ class _SmartSpin2kAppState extends State<SmartSpin2kApp> {
     _initDeepLinkHandling();
     _requestBatteryOptimizationExemption();
     _checkOnboardingState();
+    unawaited(
+      PresetManager.removeSavedWifiCredentials().catchError(
+        (Object e) => debugPrint('Saved copy cleanup failed: ${e.runtimeType}'),
+      ),
+    );
     // React to markCompleted() fired mid-session (e.g. CompletionStep).
     OnboardingState.completedNotifier.addListener(_onCompletedNotifierChanged);
     // React to demo-mode tap-target activated from ScanScreen or WelcomeStep.

@@ -32,7 +32,7 @@ class PresetSharing {
       List<Map<String, dynamic>> exportList = [];
       for (var item in deviceData.customCharacteristic) {
         if (item.containsKey('vName') && item.containsKey('value')) {
-          if (item['vName'] != ssidVname && item['vName'] != passwordVname) {
+          if (!isWifiCredential(item['vName'])) {
             exportList.add({'vName': item['vName'], 'value': item['value']});
           }
         }
@@ -160,8 +160,7 @@ class PresetSharing {
       final hasSettings = deviceData.customCharacteristic.any(
         (item) =>
             item['isSetting'] == true &&
-            item['vName'] != ssidVname &&
-            item['vName'] != passwordVname &&
+            !isWifiCredential(item['vName']) &&
             (imported[item['vName']]?['value'] != null ||
                 imported[item['vName']]?['defaultData'] != null),
       );
@@ -169,8 +168,7 @@ class PresetSharing {
 
       mergedConfig = deviceData.customCharacteristic.map((item) {
         final current = Map<String, dynamic>.from(item);
-        if (current['vName'] != ssidVname &&
-            current['vName'] != passwordVname) {
+        if (!isWifiCredential(current['vName'])) {
           final match = imported[current['vName']];
           if (match != null && (match['value'] ?? match['defaultData']) != null)
             current['value'] = match['value'] ?? match['defaultData'];

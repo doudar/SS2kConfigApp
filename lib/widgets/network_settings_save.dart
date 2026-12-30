@@ -33,6 +33,8 @@ Future<bool> saveNetworkSettings({
   }
 
   for (final setting in settings) {
+    // The password goes to the device only, never into the settings cache.
+    if (setting['vName'] == passwordVname) continue;
     for (final characteristic in deviceData.customCharacteristic) {
       if (characteristic['vName'] == setting['vName']) {
         characteristic['value'] = setting['value'];
