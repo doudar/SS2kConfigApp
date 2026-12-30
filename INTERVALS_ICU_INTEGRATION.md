@@ -59,6 +59,9 @@ Set environment variables:
 4. Complete the OAuth flow in your browser
 5. Return to the app when prompted
 
+### Disconnecting from Intervals.icu
+Disconnecting removes the current rider's tokens and the data the app copied from Intervals.icu: activity history, wellness, power profile, planned calendar, workout library and previews. Rides recorded in the app and workouts the rider added to their own library stay on the device, and other riders are not affected.
+
 ### Loading Today's Workout
 1. Ensure you're connected to Intervals.icu
 2. In the workout screen, tap the menu (⋮) button

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:fit_tool/fit_tool.dart' show RecordMessage;
@@ -6,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ss2kconfigapp/services/intervals_service.dart';
+import 'package:ss2kconfigapp/services/rider_profiles.dart';
 import 'package:ss2kconfigapp/utils/workout/coach_power_profile.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach.dart';
 import 'package:ss2kconfigapp/utils/workout/workout_coach_repository.dart';
@@ -16,6 +19,7 @@ void main() {
   const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    IntervalsService.resetLibraryMemory();
     temp = await Directory.systemTemp.createTemp('ss2k_coach_test_');
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       pathChannel,
@@ -47,8 +51,12 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('intervals_access_token', 'test-token');
       await prefs.setString('intervals_athlete_id', 'athlete-one');
-      await prefs.setString('intervals_scope', 'ACTIVITY:WRITE,WELLNESS:READ');
+      await prefs.setString(
+        'intervals_scope',
+        'ACTIVITY:WRITE,WELLNESS:READ,LIBRARY:READ',
+      );
       var requests = 0;
+      var folderRequests = 0;
       WorkoutCoachRepository.createClient = () => MockClient((request) async {
         requests++;
         if (request.url.path.endsWith('power-curves.json')) {
@@ -103,6 +111,8 @@ void main() {
             200,
           );
         }
+        folderRequests++;
+        expect(request.url.path, endsWith('/folders'));
         return http.Response(
           jsonEncode([
             {
@@ -131,11 +141,12 @@ void main() {
         local.candidates.any((c) => c.choice.source == 'BUILT-IN'),
         isTrue,
       );
-      final remote = await WorkoutCoachRepository.load(
-        200,
-        refreshRemote: true,
+      final remote = await http.runWithClient(
+        () => WorkoutCoachRepository.load(200, refreshRemote: true),
+        WorkoutCoachRepository.createClient,
       );
-      expect(requests, 4);
+      expect(requests, 3);
+      expect(folderRequests, 0);
       expect(remote.powerProfile!.criticalPower, 242);
       expect(remote.powerProfile!.wPrimeJoules, 18500);
       expect(remote.powerProfile!.bestWatts, {
@@ -152,13 +163,40 @@ void main() {
       expect(remote.history.single.tss, 50);
       expect(
         remote.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
+        isFalse,
+      );
+      await http.runWithClient(
+        () => IntervalsService.getWorkoutFolders(),
+        WorkoutCoachRepository.createClient,
+      );
+      expect(folderRequests, 1);
+      final afterBrowsing = await WorkoutCoachRepository.load(
+        200,
+        refreshRemote: true,
+      );
+      expect(
+        afterBrowsing.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
         isTrue,
       );
-      await WorkoutCoachRepository.load(200, refreshRemote: true);
       expect(requests, 4);
+      // Even with an expired library, activity and wellness sync independently.
+      final library = temp.listSync().whereType<File>().singleWhere(
+        (f) => f.path.contains('intervals-library-'),
+      );
+      await library.setLastModified(
+        DateTime.now().subtract(const Duration(hours: 2)),
+      );
+      IntervalsService.resetLibraryMemory();
       await WorkoutCoachRepository.invalidateRemoteAttempt();
-      await WorkoutCoachRepository.load(200, refreshRemote: true);
-      // Explicit reconnect retries activity/wellness immediately; library stays cached.
+      final synced = await http.runWithClient(
+        () => WorkoutCoachRepository.load(200, refreshRemote: true),
+        WorkoutCoachRepository.createClient,
+      );
+      expect(
+        synced.candidates.any((c) => c.choice.source == 'INTERVALS.ICU'),
+        isTrue,
+      );
+      expect(folderRequests, 1);
       expect(requests, 6);
       await WorkoutCoachRepository.saveGoal(CoachGoal.performance);
       expect(
@@ -205,7 +243,7 @@ void main() {
       expect(data.incomplete, isTrue);
       expect(data.candidates, isNotEmpty);
       await WorkoutCoachRepository.load(200, refreshRemote: true);
-      expect(requests, 3);
+      expect(requests, 2);
     },
   );
 
@@ -444,4 +482,82 @@ void main() {
       expect(cache.containsKey('wellness'), isFalse);
     },
   );
+
+  group('Disconnecting Intervals.icu', () {
+    const other = 'other-rider';
+    final copied = jsonEncode({
+      'historyAt': DateTime.now().toIso8601String(),
+      'history': [
+        {'id': 'intervals:1', 'start': '2026-01-01T10:00:00', 'seconds': 3600},
+      ],
+      'wellnessAt': DateTime.now().toIso8601String(),
+      'wellness': [
+        {'id': '2026-01-01', 'ctl': 46, 'atl': 50, 'fatigue': 4},
+      ],
+    });
+    String keyFor(String rider, String name) =>
+        RiderProfiles.keyFor(rider, name);
+    Map<String, Object> connection(String rider) => {
+      keyFor(rider, 'intervals_access_token'): 'token-$rider',
+      keyFor(rider, 'intervals_athlete_id'): 'athlete',
+      keyFor(rider, 'workout_coach_remote_athlete'): copied,
+      keyFor(rider, 'workout_coach_remote_earlier-athlete'): copied,
+      keyFor(rider, 'coach_calendar_week_athlete'): '{}',
+      keyFor(rider, 'workout_coach_goal'): 'ftp',
+      keyFor(rider, 'saved_workouts'): '[]',
+    };
+
+    for (final (rider, kept) in [
+      (RiderProfiles.primary, other),
+      (other, RiderProfiles.primary),
+    ]) {
+      test('clears only the copied data of $rider', () async {
+        SharedPreferences.setMockInitialValues({
+          ...connection(rider),
+          ...connection(kept),
+        });
+        final ride = File('${temp.path}/workouts/recorded.fit');
+        await ride.create(recursive: true);
+        await IntervalsService.clearTokens(riderId: rider);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getKeys(), {
+          keyFor(rider, 'workout_coach_goal'),
+          keyFor(rider, 'saved_workouts'),
+          ...connection(kept).keys,
+        });
+        expect(ride.existsSync(), isTrue);
+      });
+    }
+
+    test('a sync in flight cannot restore the copied data', () async {
+      SharedPreferences.setMockInitialValues(
+        connection(RiderProfiles.primary),
+      );
+      final requested = Completer<void>();
+      final respond = Completer<void>();
+      WorkoutCoachRepository.createClient = () => MockClient((_) async {
+        if (!requested.isCompleted) requested.complete();
+        await respond.future;
+        return http.Response('[]', 200);
+      });
+      final sync = WorkoutCoachRepository.load(200, refreshRemote: true);
+      await requested.future;
+      await IntervalsService.clearTokens();
+      respond.complete();
+      await sync;
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getKeys(), {'workout_coach_goal', 'saved_workouts'});
+    });
+
+    test('data left by an earlier disconnect is removed on load', () async {
+      SharedPreferences.setMockInitialValues({
+        'workout_coach_remote_athlete': copied,
+        'coach_calendar_week_athlete': '{}',
+        'workout_coach_goal': 'ftp',
+      });
+      await WorkoutCoachRepository.load(200);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getKeys(), {'workout_coach_goal'});
+    });
+  });
 }

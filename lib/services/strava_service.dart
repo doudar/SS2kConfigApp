@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform, HttpServer, InternetAddress, ContentType, HttpRequest;
+import 'dart:io'
+    show ContentType, HandshakeException, HttpRequest, HttpServer,
+        InternetAddress, Platform, SocketException;
 import 'package:http/http.dart' as http;
 import 'rider_profiles.dart';
 import 'package:flutter/material.dart';
@@ -12,7 +14,10 @@ import '../config/env.dart';
 class StravaService {
   /// Signals completed login/logout, including asynchronous mobile callbacks.
   static final connectionChanges = ValueNotifier<int>(0);
-  static const String _baseUrl = 'https://www.strava.com/api/v3';
+
+  // Keep the current endpoint first while Strava rolls out the dedicated host.
+  static const _uploadUrl = 'https://www.strava.com/api/v3/uploads';
+  static const _backupUploadUrl = 'https://v3.api.strava.com/uploads';
   static const String _authUrl = 'https://www.strava.com/oauth/authorize';
   static const String _mobileAuthUrl = 'https://www.strava.com/oauth/mobile/authorize';
   static const String _tokenUrl = 'https://www.strava.com/oauth/token';
@@ -437,7 +442,18 @@ class StravaService {
     return await isAuthenticated(riderId: owner) && _hasUploadScope(await getStoredTokens(riderId: owner));
   }
 
-  // Upload activity
+  // A lost response can mean Strava already queued the ride. Only replay a
+  // POST when the endpoint explicitly rejected it or moved to the backup.
+  static bool _canRetryUpload(http.StreamedResponse response) {
+    if (response.headers.containsKey('retry-after')) return false;
+    return switch (response.statusCode) {
+      301 || 302 || 307 || 308 =>
+        response.headers['location'] == _backupUploadUrl,
+      404 || 405 || 408 || 410 || 421 || 501 || 503 => true,
+      _ => false,
+    };
+  }
+
   static Future<bool> uploadActivity(String filePath, String name, String description, {String? riderId}) async {
     final owner = riderId ?? await RiderProfiles.activeId();
     if (!await isAuthenticated(riderId: owner)) return false;
@@ -446,25 +462,45 @@ class StravaService {
       final tokens = await getStoredTokens(riderId: owner);
       if (!_hasUploadScope(tokens)) return false;
       final accessToken = tokens['accessToken'];
-      
-      var request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$_baseUrl/uploads'),
-      );
 
-      request.headers['Authorization'] = 'Bearer $accessToken';
-      request.files.add(await http.MultipartFile.fromPath(
-        'file',
-        filePath,
-      ));
-      
-      request.fields['data_type'] = 'fit';
-      request.fields['name'] = name;
-      request.fields['description'] = description;
+      for (final url in const [_uploadUrl, _backupUploadUrl]) {
+        if (url == _backupUploadUrl) {
+          final current = await getStoredTokens(riderId: owner);
+          if (current['accessToken'] != accessToken || !_hasUploadScope(current)) {
+            return false;
+          }
+        }
+        final file = await http.MultipartFile.fromPath('file', filePath);
+        final request = http.MultipartRequest('POST', Uri.parse(url))
+          ..followRedirects = false
+          ..headers['Authorization'] = 'Bearer $accessToken'
+          ..files.add(file)
+          ..fields['data_type'] = 'fit'
+          ..fields['name'] = name
+          ..fields['description'] = description;
 
-      final response = await request.send();
-      debugPrint('Upload response status: ${response.statusCode}');
-      return response.statusCode == 201;
+        final http.StreamedResponse response;
+        try {
+          response = await request.send();
+        } catch (error) {
+          // The multipart encoder finalizes the file just before reading it.
+          // Before then a connection failure cannot have delivered the FIT.
+          final connectionFailed = error is SocketException ||
+              error is HandshakeException ||
+              error is http.ClientException ||
+              error is TimeoutException;
+          if (!connectionFailed || file.isFinalized) rethrow;
+          continue;
+        }
+
+        // Read to completion to close the client. A broken response body
+        // doesn't change an upload already accepted with HTTP 201.
+        response.stream.listen(null, onError: (Object _) {});
+        debugPrint('Strava upload ${request.url.host}: ${response.statusCode}');
+        if (response.statusCode == 201) return true;
+        if (!_canRetryUpload(response)) return false;
+      }
+      return false;
     } catch (e) {
       debugPrint('Upload activity error: $e');
       return false;

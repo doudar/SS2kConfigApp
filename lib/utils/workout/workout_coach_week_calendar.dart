@@ -25,7 +25,7 @@ Stream<WeekCalendar> readCoachWeekCalendar({
   final tokens = await IntervalsService.getStoredTokens(riderId: riderId);
   final token = tokens['accessToken'];
   if (token == null || token.isEmpty || tokens['athleteId'] != account) return;
-  final key = 'coach_calendar_week_$account';
+  final key = '${IntervalsService.calendarCachePrefix}$account';
   final grants = tokens['scope']?.toUpperCase().split(RegExp(r'[,\s]+'));
   if (grants != null &&
       grants.any((g) => g.isNotEmpty) &&
